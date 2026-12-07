@@ -101,8 +101,8 @@ void init_db(const std::string& db_path, const std::string& schema) {
   conf::SqliteDb db(db_path);
   db.exec(schema);
   conf::Statement st(
-      db, "INSERT INTO clients (network, name, cert_pin, enabled) "
-          "VALUES ('127.0.0.1/32', 't', ?1, 1);");
+      db, "INSERT INTO clients (network, cert_pin, enabled) "
+          "VALUES ('127.0.0.1/32', ?1, 1);");
   st.bind(1, test_certs::shared_client().pin);
   st.exec();
   conf::Statement r(db, "INSERT INTO rooms (name, capacity) VALUES ('general', 20);");

@@ -39,24 +39,31 @@ expect_fail() {  # expect_fail <description> <admin args...>
     echo "FAIL: $what"; exit 1
   fi
 }
-"$BIN" "$DB" client add alice 192.0.2.0/24 "$PIN_A" >/dev/null
-"$BIN" "$DB" client add bob 192.0.2.0/24 "$PIN_B" >/dev/null   # shared network ok
-"$BIN" "$DB" client add carol 192.0.2.30 "$PIN_C" >/dev/null   # bare IP = /32
-"$BIN" "$DB" client list | grep -q $'carol\t192.0.2.30/32' || {
+"$BIN" "$DB" client add 192.0.2.0/24 "$PIN_A" >/dev/null
+"$BIN" "$DB" client add 192.0.2.0/24 "$PIN_B" >/dev/null   # shared network ok
+"$BIN" "$DB" client add 192.0.2.30 "$PIN_C" >/dev/null     # bare IP = /32
+"$BIN" "$DB" client list | grep -q $'^3\t192.0.2.30/32\t' || {
   echo "FAIL: bare IP not stored as /32"; exit 1; }
-expect_fail "duplicate client name accepted" client add alice 198.51.100.0/24 "$PIN_C"
-expect_fail "duplicate certificate pin accepted" client add dave 198.51.100.0/24 "$PIN_A"
-expect_fail "invalid network accepted" client add eve 999.1.1.0/24 "$(printf 'e%.0s' {1..64})"
-expect_fail "host bits accepted" client add eve 192.0.2.5/24 "$(printf 'e%.0s' {1..64})"
-expect_fail "client without certificate accepted" client add eve 192.0.2.0/24
-expect_fail "malformed pin accepted" client add eve 192.0.2.0/24 abc
-"$BIN" "$DB" client set-network bob 198.51.100.0/24 >/dev/null
-"$BIN" "$DB" client set-enabled bob 0 >/dev/null
-"$BIN" "$DB" client set-cert bob "$(printf 'f%.0s' {1..64})" >/dev/null
-expect_fail "set-cert reused another client's pin" client set-cert bob "$PIN_A"
-expect_fail "set-network on unknown client" client set-network nobody 10.0.0.0/8
-"$BIN" "$DB" client remove carol >/dev/null
-expect_fail "remove of unknown client" client remove carol
+expect_fail "name accepted (names come from the client config)" \
+  client add alice 198.51.100.0/24 "$(printf 'd%.0s' {1..64})"
+expect_fail "duplicate certificate pin accepted" client add 198.51.100.0/24 "$PIN_A"
+expect_fail "invalid network accepted" client add 999.1.1.0/24 "$(printf 'e%.0s' {1..64})"
+expect_fail "host bits accepted" client add 192.0.2.5/24 "$(printf 'e%.0s' {1..64})"
+expect_fail "client without certificate accepted" client add 192.0.2.0/24
+expect_fail "malformed pin accepted" client add 192.0.2.0/24 abc
+# <client> = id ...
+"$BIN" "$DB" client set-network 2 198.51.100.0/24 >/dev/null
+"$BIN" "$DB" client set-enabled 2 0 >/dev/null
+"$BIN" "$DB" client list | grep -q $'^2\t198.51.100.0/24\tdisabled' || {
+  echo "FAIL: set-network/set-enabled by id"; exit 1; }
+# ... or pin
+"$BIN" "$DB" client set-cert "$PIN_B" "$(printf 'f%.0s' {1..64})" >/dev/null
+"$BIN" "$DB" client set-enabled "$(printf 'f%.0s' {1..64})" 1 >/dev/null
+expect_fail "set-cert reused another client's pin" client set-cert 2 "$PIN_A"
+expect_fail "set-network on unknown id" client set-network 99 10.0.0.0/8
+expect_fail "set-network on unknown pin" client set-network "$PIN_B" 10.0.0.0/8
+"$BIN" "$DB" client remove 3 >/dev/null
+expect_fail "remove of unknown client" client remove 3
 
 # an old (version 1) database is refused until migrated
 OLD="$(mktemp -u /tmp/conf-smoke-old-XXXXXX.db)"
@@ -69,8 +76,9 @@ if [ -n "$OLD" ]; then
   if "$BIN" "$OLD" client list >/dev/null 2>&1; then
     echo "FAIL: version 1 database used without migration"; exit 1
   fi
-  "$BIN" "$OLD" migrate >/dev/null
-  "$BIN" "$OLD" client list | grep -q $'alice\t10.10.0.10/32' || {
+  "$BIN" "$OLD" migrate | grep -q $'1\talice' || {
+    echo "FAIL: migrate did not print the old client names"; exit 1; }
+  "$BIN" "$OLD" client list | grep -q $'^1\t10.10.0.10/32\t' || {
     echo "FAIL: migration did not convert ip to network"; exit 1; }
 fi
 

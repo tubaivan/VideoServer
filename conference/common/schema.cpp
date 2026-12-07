@@ -55,6 +55,25 @@ ALTER TABLE clients_v2 RENAME TO clients;
 INSERT INTO schema_version (version) VALUES (2);
 )sql";
 
+// 2 -> 3: the name column is dropped. A participant's display name comes from
+// its own client.conf (sent in hello); the server identifies a client only by
+// its certificate pin, and the admin CLI by id / certificate / pin. Ids (and
+// therefore room_members) are preserved; conference-admin prints the old
+// names with their ids before migrating.
+constexpr const char* kMigration3 = R"sql(
+CREATE TABLE clients_v3 (
+  id       INTEGER PRIMARY KEY,
+  network  TEXT NOT NULL,
+  cert_pin TEXT UNIQUE CHECK (cert_pin IS NULL OR length(cert_pin) = 64),
+  enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+);
+INSERT INTO clients_v3 (id, network, cert_pin, enabled)
+  SELECT id, network, cert_pin, enabled FROM clients;
+DROP TABLE clients;
+ALTER TABLE clients_v3 RENAME TO clients;
+INSERT INTO schema_version (version) VALUES (3);
+)sql";
+
 void apply(SqliteDb& db, int to, const char* sql) {
   db.exec("PRAGMA foreign_keys = OFF;");
   try {
@@ -94,6 +113,10 @@ int migrate(SqliteDb& db) {
   int applied = 0;
   if (v < 2) {
     apply(db, 2, kMigration2);
+    ++applied;
+  }
+  if (v < 3) {
+    apply(db, 3, kMigration3);
     ++applied;
   }
   return applied;

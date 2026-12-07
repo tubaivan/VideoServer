@@ -68,4 +68,5 @@ mutual TLS, client networks"):
 
 The server is authoritative for identity, room membership and permissions; the
 client never reports its own identity for authorization (the `hello` name is a
-display name only).
+display name only, taken from the client's configuration; the server stores no
+names, and a `hello` without one gets `client-<id>`).

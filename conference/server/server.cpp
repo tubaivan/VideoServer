@@ -257,7 +257,7 @@ boost::asio::awaitable<void> ConferenceServer::accept_loop() {
   }
 }
 
-std::optional<std::string> ConferenceServer::authorize_peer(
+std::optional<int> ConferenceServer::authorize_peer(
     const std::string& ip, const std::string& cert_pin, std::string& why) {
   if (cert_pin.empty()) {
     why = "no acceptable client certificate";
@@ -265,30 +265,31 @@ std::optional<std::string> ConferenceServer::authorize_peer(
   }
   std::lock_guard<std::mutex> lk(db_mutex_);
   Statement st(*db_,
-               "SELECT name, network, enabled FROM clients WHERE cert_pin = ?1;");
+               "SELECT id, network, enabled FROM clients WHERE cert_pin = ?1;");
   st.bind(1, cert_pin);
   if (!st.step()) {
     why = "unknown client certificate " + cert_pin.substr(0, 16) + "...";
     return std::nullopt;
   }
-  std::string name = st.column_text(0);
+  const int id = st.column_int(0);
+  const std::string name = "client " + std::to_string(id);
   IpNetwork net;
   std::string net_err;
   if (!parse_network(st.column_text(1), net, net_err)) {
-    why = "client '" + name + "' has an invalid network in the database (" +
+    why = name + " has an invalid network in the database (" +
           net_err + ")";
     return std::nullopt;
   }
   if (!ip_in_network(ip, net)) {
-    why = "client '" + name + "' not allowed from this address (network " +
+    why = name + " not allowed from this address (network " +
           format_network(net) + ")";
     return std::nullopt;
   }
   if (st.column_int(2) != 1) {
-    why = "client '" + name + "' is disabled";
+    why = name + " is disabled";
     return std::nullopt;
   }
-  return name;
+  return id;
 }
 
 boost::asio::awaitable<void> ConferenceServer::handle_connection(
@@ -317,9 +318,9 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   // error frame and is disconnected, so it must not leave a writer polling
   // forever (which would keep the io_context from ever draining).
   std::string why;
-  const std::optional<std::string> db_name =
+  const std::optional<int> client_id =
       authorize_peer(peer_ip, peer_spki_sha256_hex(conn->ssl()), why);
-  if (!db_name) {
+  if (!client_id) {
     log("REJECTED " + peer_ip + " (" + why + ")");
     Message err;
     err.type = MessageType::Error;
@@ -327,7 +328,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     co_await async_write_frame(*conn, err.serialize());
     co_return;
   }
-  log("authorized " + peer_ip + " as '" + *db_name + "'");
+  log("authorized " + peer_ip + " as client " + std::to_string(*client_id));
 
   auto queue = std::make_shared<WriteQueue>(pool_.io());
   boost::asio::co_spawn(pool_.io(), writer(conn, queue), boost::asio::detached);
@@ -335,7 +336,8 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   auto send = [queue](const Message& m) { queue->push(m.serialize()); };
 
   const std::string session_id = make_session_id();
-  std::string client_name = *db_name;
+  // Until hello supplies the client's configured name.
+  std::string client_name = "client-" + std::to_string(*client_id);
   std::shared_ptr<media::WebRtcPeer> peer;
 
   room_manager_.register_participant(
@@ -431,11 +433,13 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
 
     switch (msg.type) {
       case MessageType::Hello: {
-        if (msg.payload.contains("name") && msg.payload["name"].is_string()) {
+        if (msg.payload.contains("name") && msg.payload["name"].is_string() &&
+            !msg.payload["name"].get<std::string>().empty()) {
           client_name = msg.payload["name"].get<std::string>();
         }
         room_manager_.set_name(session_id, client_name);
-        log("hello: " + client_name + " (" + peer_ip + ")");
+        log("hello: " + client_name + " (" + peer_ip + ", client " +
+            std::to_string(*client_id) + ")");
         Message w;
         w.type = MessageType::Welcome;
         w.session_id = session_id;

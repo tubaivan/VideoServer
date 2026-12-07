@@ -219,6 +219,15 @@ the copy so `room_members` survives. Duplicate names get a `-<id>` suffix;
 migrated clients have no pin and cannot connect until `client set-cert`. The
 server and the admin CLI refuse to work on an out-of-date schema.
 
+**Schema version 3 — no client names on the server (2026-12-07).**
+`clients(network, cert_pin UNIQUE NULL, enabled)`. A participant's display
+name is client configuration (`name = ...` in `client.conf`, sent in hello),
+not server state; the server identifies a client only by certificate pin (logs
+say `client <id>`; a hello without a name gets `client-<id>`). Admin commands
+take `<client>` = id, certificate file or pin; `client add <network> <crt|pin>`.
+Migration 2 -> 3 keeps ids (so `room_members` is untouched) and
+`conference-admin migrate` prints the old id -> name mapping first.
+
 **Client side.** The client connects from any local address (no
 `CONF_CLIENT_LOCAL_IP`; the kernel picks the interface by route), so it works
 from the server's LAN as well as over the VPN. Runtime settings come from

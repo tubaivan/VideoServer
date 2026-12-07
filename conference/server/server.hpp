@@ -73,12 +73,13 @@ class ConferenceServer {
   boost::asio::awaitable<void> accept_loop();
   boost::asio::awaitable<void> handle_connection(boost::asio::ip::tcp::socket socket,
                                                  std::string peer_ip);
-  // Look up the client by its certificate SPKI pin. Returns the client's name
+  // Look up the client by its certificate SPKI pin. Returns the client's id
   // when the pin belongs to an enabled client whose address matches `ip`;
-  // otherwise std::nullopt with `why` set (for the log).
-  std::optional<std::string> authorize_peer(const std::string& ip,
-                                            const std::string& cert_pin,
-                                            std::string& why);
+  // otherwise std::nullopt with `why` set (for the log). The display name is
+  // not stored on the server; it comes from the client's hello.
+  std::optional<int> authorize_peer(const std::string& ip,
+                                    const std::string& cert_pin,
+                                    std::string& why);
   void register_conn(std::shared_ptr<AsyncSsl> conn);
   void unregister_conn(const std::shared_ptr<AsyncSsl>& conn);
   std::shared_ptr<media::PcmMixer> get_mixer(const std::string& room);

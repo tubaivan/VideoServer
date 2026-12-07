@@ -107,8 +107,8 @@ void init_db(const std::string& db_path, const std::string& schema,
   db.exec(schema);
   for (const auto& c : clients) {
     conf::Statement st(db,
-                       "INSERT INTO clients (network, name, cert_pin, enabled) "
-                       "VALUES (?1, 'test', ?2, ?3);");
+                       "INSERT INTO clients (network, cert_pin, enabled) "
+                       "VALUES (?1, ?2, ?3);");
     st.bind(1, c.network);
     st.bind(2, c.pin);
     st.bind(3, c.enabled);
@@ -139,15 +139,17 @@ bool rejected(conf::ConferenceClient& c) {
 
 void set_client_enabled(const std::string& db_path, int enabled) {
   conf::SqliteDb db(db_path);
-  conf::Statement st(db, "UPDATE clients SET enabled = ?1 WHERE name = 'test';");
+  conf::Statement st(db, "UPDATE clients SET enabled = ?1 WHERE cert_pin = ?2;");
   st.bind(1, enabled);
+  st.bind(2, test_certs::shared_client().pin);
   st.exec();
 }
 
 void set_client_network(const std::string& db_path, const std::string& net) {
   conf::SqliteDb db(db_path);
-  conf::Statement st(db, "UPDATE clients SET network = ?1 WHERE name = 'test';");
+  conf::Statement st(db, "UPDATE clients SET network = ?1 WHERE cert_pin = ?2;");
   st.bind(1, net);
+  st.bind(2, test_certs::shared_client().pin);
   st.exec();
 }
 
@@ -279,11 +281,25 @@ int main() {
     CHECK_NOTHROW(c.connect());
     Message hello;
     hello.type = MessageType::Hello;
+    hello.payload = {{"name", "roaming"}};
     CHECK(c.send(hello));
     Message welcome;
     CHECK(c.receive(welcome));
     CHECK_EQ(static_cast<int>(welcome.type), static_cast<int>(MessageType::Welcome));
-    CHECK_EQ(welcome.payload.value("name", ""), "test");  // name from the DB
+    // The display name is the client's own (the server stores none).
+    CHECK_EQ(welcome.payload.value("name", ""), "roaming");
+    c.close();
+  }
+  {
+    // A hello without a name gets a placeholder derived from the client id.
+    ConferenceClient c(make_cfg("127.0.0.1", port, pin, "unnamed"));
+    CHECK_NOTHROW(c.connect());
+    Message hello;
+    hello.type = MessageType::Hello;
+    CHECK(c.send(hello));
+    Message welcome;
+    CHECK(c.receive(welcome));
+    CHECK_EQ(welcome.payload.value("name", "").rfind("client-", 0), 0u);
     c.close();
   }
   set_client_network(db_path, "127.0.0.1/32");

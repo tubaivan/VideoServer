@@ -15,7 +15,7 @@
 -- You should have received a copy of the GNU General Public License along with
 -- VideoServer. If not, see <https://www.gnu.org/licenses/>.
 
--- Internal Conference — current schema (version 2; see common/schema.hpp).
+-- Internal Conference — current schema (version 3; see common/schema.hpp).
 -- Matches the proposed tables in architecture.md "Persistent configuration".
 PRAGMA foreign_keys = ON;
 
@@ -36,14 +36,15 @@ CREATE TABLE IF NOT EXISTS media_config (
   value TEXT NOT NULL
 );
 
--- Authorized clients (schema version 2). Identity is the client
+-- Authorized clients (schema version 3). Identity is the client
 -- certificate's SPKI SHA-256 pin (mutual TLS); the connection must also come
 -- from inside the client's network (CIDR, e.g. 192.168.0.0/24 or a single
--- 10.10.0.10/32). cert_pin may be NULL only for clients migrated from
--- version 1 that have not been issued a certificate yet (they cannot connect).
+-- 10.10.0.10/32). No name is stored: each participant's display name comes
+-- from its own client configuration. cert_pin may be NULL only for clients
+-- migrated from version 1 that have not been issued a certificate yet (they
+-- cannot connect).
 CREATE TABLE IF NOT EXISTS clients (
   id       INTEGER PRIMARY KEY,
-  name     TEXT NOT NULL UNIQUE,
   network  TEXT NOT NULL,
   cert_pin TEXT UNIQUE CHECK (cert_pin IS NULL OR length(cert_pin) = 64),
   enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
@@ -68,4 +69,4 @@ CREATE TABLE IF NOT EXISTS room_members (
 -- already has a schema_version row, so nothing is recorded here and
 -- conference-admin's migrate step upgrades it (common/schema.cpp).
 INSERT INTO schema_version (version)
-  SELECT 2 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+  SELECT 3 WHERE NOT EXISTS (SELECT 1 FROM schema_version);

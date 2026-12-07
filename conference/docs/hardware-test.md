@@ -61,29 +61,37 @@ the `.crt` (or the pin).
 
 ```sh
 ADMIN=build/admin/conference-admin
-DB=certs/db.sqlite
+DB=$PWD/certs/db.sqlite
 $ADMIN "$DB" init --schema database/schema.sql
-$ADMIN "$DB" config set cert_path certs/server.crt
-$ADMIN "$DB" config set key_path  certs/server.key
-$ADMIN "$DB" client add alice 192.168.0.0/24 certs/clients/alice.crt
+$ADMIN "$DB" config set cert_path $PWD/certs/server.crt
+$ADMIN "$DB" config set key_path  $PWD/certs/server.key
+$ADMIN "$DB" client add 192.168.0.0/24 certs/clients/alice.crt
 $ADMIN "$DB" room add general 20
 $ADMIN "$DB" client list
 ```
 
-`<network>` is CIDR (`192.168.0.0/24`, `fd00::/64`) or a single address
-(`10.10.0.10` = `/32`). Several clients may share a network.
+`client add <network> <client.crt | pin>` — a client is a certificate plus the
+network it may connect from. `<network>` is CIDR (`192.168.0.0/24`,
+`fd00::/64`) or a single address (`10.10.0.10` = `/32`). Several clients may
+share a network.
 
-Other client commands: `set-network`, `set-cert`, `set-enabled`, `remove`
-(all by name).
+The server stores **no client names**: each participant's display name is
+`name = ...` in its own `client.conf` (section 6), sent in hello.
+
+Other client commands: `set-network`, `set-cert`, `set-enabled`, `remove`.
+They take `<client>` = the id from `client list`, the client's `.crt` file, or
+its pin (e.g. `client set-enabled certs/clients/alice.crt 0`).
 
 **Existing database from before 2026-12-07** (clients keyed by IP):
 
 ```sh
-$ADMIN "$DB" migrate                      # ip -> network (/32), keeps rooms
-$ADMIN "$DB" client set-cert alice certs/clients/alice.crt
+$ADMIN "$DB" migrate                      # prints "<id>  <old name>" per client
+$ADMIN "$DB" client set-cert 1 certs/clients/alice.crt   # id from that list
 ```
 
-Migrated clients have no certificate and cannot connect until `set-cert`. The
+`migrate` converts ip -> network (/32), drops the stored names (printing which
+id belonged to whom) and keeps rooms. Clients migrated from the IP-only schema
+have no certificate and cannot connect until `set-cert`. The
 server refuses to start on an un-migrated database.
 
 ## 5. Server

@@ -79,13 +79,10 @@ int main() {
 
   const std::string pin_a(64, 'a'), pin_b(64, 'b'), pin_c(64, 'c');
   auto insert_client = [](SqliteDb& db, const std::string& net,
-                          const std::string& name, const std::string& pin) {
-    Statement st(db,
-                 "INSERT INTO clients (network, name, cert_pin) "
-                 "VALUES (?1, ?2, ?3);");
+                          const std::string& pin) {
+    Statement st(db, "INSERT INTO clients (network, cert_pin) VALUES (?1, ?2);");
     st.bind(1, net);
-    st.bind(2, name);
-    st.bind(3, pin);
+    st.bind(2, pin);
     st.exec();
   };
   auto throws_sqlite = [](auto&& fn) {
@@ -114,7 +111,7 @@ int main() {
     db.exec(schema);
     {
       Transaction txn(db);
-      insert_client(db, "10.0.0.1/32", "x", pin_a);
+      insert_client(db, "10.0.0.1/32", pin_a);
       // txn destructor rolls back
     }
     Statement c(db, "SELECT COUNT(*) FROM clients;");
@@ -128,7 +125,7 @@ int main() {
     db.exec(schema);
     {
       Transaction txn(db);
-      insert_client(db, "10.0.0.0/24", "y", pin_b);
+      insert_client(db, "10.0.0.0/24", pin_b);
       txn.commit();
     }
     Statement c(db, "SELECT COUNT(*) FROM clients;");
@@ -136,22 +133,23 @@ int main() {
     CHECK(c.column_int(0) == 1);
   }
 
-  // Several clients may share a network; names and pins are unique.
+  // Several clients may share a network; pins are unique; no name column.
   {
     std::remove(db_path);
     SqliteDb db(db_path);
     db.exec(schema);
-    insert_client(db, "192.168.0.0/24", "x", pin_a);
-    insert_client(db, "192.168.0.0/24", "z", pin_c);  // same network: ok
+    insert_client(db, "192.168.0.0/24", pin_a);
+    insert_client(db, "192.168.0.0/24", pin_c);  // same network: ok
     CHECK(throws_sqlite(
-        [&] { insert_client(db, "10.0.0.9/32", "x", pin_b); }));  // name
+        [&] { insert_client(db, "10.0.0.9/32", pin_a); }));  // pin
     CHECK(throws_sqlite(
-        [&] { insert_client(db, "10.0.0.9/32", "w", pin_a); }));  // pin
-    CHECK(throws_sqlite(
-        [&] { insert_client(db, "10.0.0.9/32", "v", "short"); }));  // length
+        [&] { insert_client(db, "10.0.0.9/32", "short"); }));  // length
+    CHECK(throws_sqlite([&] {
+      db.exec("INSERT INTO clients (network, name) VALUES ('10.0.0.9/32', 'x');");
+    }));
   }
 
-  // Migration 1 -> 2: ip -> network (/32 or /128), duplicate names renamed,
+  // Migration 1 -> 3: ip -> network (/32 or /128), names dropped, ids kept,
   // no certificate yet, room_members preserved.
   {
     std::remove(db_path);
@@ -181,25 +179,25 @@ int main() {
     )sql");
     db.exec(schema);  // what `conference-admin init` does on an old database
     CHECK_EQ(schema_version(db), 1);
-    CHECK_EQ(migrate(db), 1);
-    CHECK_EQ(schema_version(db), 2);
+    CHECK_EQ(migrate(db), 2);
+    CHECK_EQ(schema_version(db), kSchemaVersion);
     CHECK_EQ(migrate(db), 0);
 
     Statement st(db,
-                 "SELECT id, name, network, enabled, cert_pin IS NULL "
+                 "SELECT id, network, enabled, cert_pin IS NULL "
                  "FROM clients ORDER BY id;");
     CHECK(st.step());
-    CHECK_EQ(st.column_text(1), "alice");
-    CHECK_EQ(st.column_text(2), "10.10.0.10/32");
+    CHECK_EQ(st.column_int(0), 1);
+    CHECK_EQ(st.column_text(1), "10.10.0.10/32");
+    CHECK_EQ(st.column_int(2), 1);
     CHECK_EQ(st.column_int(3), 1);
-    CHECK_EQ(st.column_int(4), 1);
     CHECK(st.step());
-    CHECK_EQ(st.column_text(1), "alice-2");
-    CHECK_EQ(st.column_text(2), "10.10.0.11/32");
-    CHECK_EQ(st.column_int(3), 0);
+    CHECK_EQ(st.column_int(0), 2);
+    CHECK_EQ(st.column_text(1), "10.10.0.11/32");
+    CHECK_EQ(st.column_int(2), 0);
     CHECK(st.step());
-    CHECK_EQ(st.column_text(1), "bob");
-    CHECK_EQ(st.column_text(2), "fd00::7/128");
+    CHECK_EQ(st.column_int(0), 3);
+    CHECK_EQ(st.column_text(1), "fd00::7/128");
     CHECK(!st.step());
 
     Statement m(db, "SELECT COUNT(*) FROM room_members;");
@@ -210,7 +208,55 @@ int main() {
       db.exec("INSERT INTO room_members (room_id, client_id) VALUES (1, 99);");
     }));
     // Migrated clients can be given a certificate.
-    db.exec("UPDATE clients SET cert_pin = '" + pin_a + "' WHERE name = 'alice';");
+    db.exec("UPDATE clients SET cert_pin = '" + pin_a + "' WHERE id = 1;");
+  }
+
+  // Migration 2 -> 3: name dropped; network, pin, enabled and ids kept.
+  {
+    std::remove(db_path);
+    SqliteDb db(db_path);
+    db.exec(R"sql(
+      CREATE TABLE schema_version (version INTEGER PRIMARY KEY,
+                                   applied_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                            network TEXT NOT NULL,
+                            cert_pin TEXT UNIQUE,
+                            enabled INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE rooms (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                          enabled INTEGER NOT NULL DEFAULT 1,
+                          capacity INTEGER NOT NULL DEFAULT 20);
+      CREATE TABLE room_members (
+        room_id   INTEGER NOT NULL REFERENCES rooms(id)   ON DELETE CASCADE,
+        client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+        PRIMARY KEY (room_id, client_id));
+      INSERT INTO schema_version (version) VALUES (1), (2);
+      INSERT INTO rooms (id, name) VALUES (1, 'general');
+    )sql");
+    db.exec("INSERT INTO clients (id, name, network, cert_pin, enabled) VALUES "
+            "(4, 'alice', '192.168.88.0/24', '" + pin_a + "', 1), "
+            "(7, 'local', '127.0.0.1/32', '" + pin_b + "', 0);");
+    db.exec("INSERT INTO room_members (room_id, client_id) VALUES (1, 7);");
+    db.exec(schema);
+    CHECK_EQ(schema_version(db), 2);
+    CHECK_EQ(migrate(db), 1);
+    CHECK_EQ(schema_version(db), kSchemaVersion);
+
+    Statement st(db, "SELECT id, network, cert_pin, enabled FROM clients "
+                     "ORDER BY id;");
+    CHECK(st.step());
+    CHECK_EQ(st.column_int(0), 4);
+    CHECK_EQ(st.column_text(1), "192.168.88.0/24");
+    CHECK_EQ(st.column_text(2), pin_a);
+    CHECK_EQ(st.column_int(3), 1);
+    CHECK(st.step());
+    CHECK_EQ(st.column_int(0), 7);
+    CHECK_EQ(st.column_text(2), pin_b);
+    CHECK_EQ(st.column_int(3), 0);
+    CHECK(!st.step());
+    Statement m(db, "SELECT client_id FROM room_members;");
+    CHECK(m.step());
+    CHECK_EQ(m.column_int(0), 7);
+    CHECK(throws_sqlite([&] { db.exec("SELECT name FROM clients;"); }));
   }
 
   std::remove(db_path);

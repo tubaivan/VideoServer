@@ -31,7 +31,9 @@ namespace conf {
 // Version 1: clients(ip UNIQUE, name, enabled) — allowlist by exact VPN IP.
 // Version 2: clients(name UNIQUE, network CIDR, cert_pin UNIQUE, enabled) —
 //            identity by client-certificate SPKI pin, allowed source network.
-inline constexpr int kSchemaVersion = 2;
+// Version 3: clients(network, cert_pin UNIQUE, enabled) — no name; display
+//            names come from each client's own configuration (hello).
+inline constexpr int kSchemaVersion = 3;
 
 // Highest applied version, or 0 if schema_version is missing or empty.
 int schema_version(SqliteDb& db);
