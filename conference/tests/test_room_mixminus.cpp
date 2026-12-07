@@ -1,3 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Ivan Stoev
+//
+// This file is part of VideoServer.
+//
+// VideoServer is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// VideoServer is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+// FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// VideoServer. If not, see <https://www.gnu.org/licenses/>.
+
 // M4.2 integration test: three clients join a room through the real server and
 // hear the mix-minus of the OTHER clients. Client 0 sends a loud sine, clients
 // 1 and 2 send silence, so client 0 hears silence (not itself) while clients
