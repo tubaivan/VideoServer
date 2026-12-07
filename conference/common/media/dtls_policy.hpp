@@ -1,0 +1,112 @@
+#pragma once
+
+// No-elliptic-curve policy for the media plane (WebRTC DTLS-SRTP).
+//
+// webrtcbin's DTLS runs inside GStreamer's dtls plugin (libgstdtls), which
+// builds its own OpenSSL SSL_CTX with SSL_CTX_set_cipher_list("ALL:...") and
+// no group / DH settings, so by default it negotiates ECDHE over X25519. There
+// is no GStreamer API to change that (see docs/decisions.md, "Media-plane DTLS
+// without elliptic curves").
+//
+// This module interposes SSL_CTX_set_cipher_list: our executables export that
+// symbol (linker --dynamic-list, set up by conference-common), so the plugin's
+// call binds to ours. For DTLS contexts we replace the cipher list with DHE
+// only, restrict groups to ffdhe4096, install ffdhe4096 DH parameters, and add
+// an info callback that records what every handshake negotiated. Non-DTLS
+// contexts are passed through unchanged. RSA_generate_key_ex is interposed
+// too, so GStreamer's auto-generated DTLS certificate is RSA-4096 instead of
+// RSA-2048, and SSL_set_verify to check the peer certificate against the SDP
+// fingerprint (below).
+//
+// install() verifies that the interposition is actually in effect and throws
+// otherwise (fail closed); GstRuntime calls it before any pipeline exists.
+
+#include <cstddef>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace conf::media::dtls_policy {
+
+// Cipher suites allowed for DTLS 1.2 (finite-field DHE, RSA authentication).
+inline constexpr const char* kCipherList =
+    "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305";
+
+// Key-exchange group for DTLS (and DTLS 1.3, should it ever be negotiated).
+inline constexpr const char* kGroups = "ffdhe4096";
+
+// RSA size GStreamer's auto-generated DTLS certificate is raised to (its
+// default is 2048), and the minimum accepted from a peer (as on the control
+// channel).
+inline constexpr int kCertBits = 4096;
+inline constexpr int kMinCertBits = 3072;
+
+// Verify the interposition is active and prepare the DH parameters. Throws
+// std::runtime_error if the executable does not export the hook (link
+// misconfiguration) — media would otherwise silently use X25519. Idempotent.
+void install();
+
+// --- Peer certificate verification -----------------------------------------
+//
+// webrtcbin does NOT check the peer's DTLS certificate against the SDP
+// a=fingerprint (measured: a tampered fingerprint still connects), so the
+// media plane would not be bound to the authenticated control channel. We do
+// it ourselves: WebRtcPeer records the remote SDP's fingerprints; when the
+// dtls element reports the peer certificate (notify::peer-pem, emitted
+// synchronously inside OpenSSL's verify callback) it calls
+// report_peer_verdict(); our SSL_set_verify hook then fails the handshake on
+// a mismatch, before any SRTP keys exist.
+
+// One a=fingerprint from an SDP: hash name (lowercase, e.g. "sha-256") and the
+// digest as lowercase hex without separators.
+struct Fingerprint {
+  std::string hash;
+  std::string hex;
+};
+
+// All a=fingerprint lines (session and media level) of an SDP.
+std::vector<Fingerprint> parse_sdp_fingerprints(const std::string& sdp);
+
+// True if the PEM certificate matches one of `expected` (sha-256/384/512) and
+// its key is RSA >= kMinCertBits. On false, `why` says what failed.
+bool certificate_matches(const std::string& cert_pem,
+                         const std::vector<Fingerprint>& expected,
+                         std::string& why);
+
+// Fingerprints a WebRtcPeer expects from its remote end (shared with the
+// GStreamer signal handlers; thread-safe).
+class RemoteFingerprints {
+ public:
+  void set(std::vector<Fingerprint> fps);
+  std::vector<Fingerprint> get() const;
+
+ private:
+  mutable std::mutex mu_;
+  std::vector<Fingerprint> fps_;
+};
+
+// Called (on the DTLS thread) from the peer-certificate notification with the
+// verdict for the handshake currently being verified on this thread.
+void report_peer_verdict(bool ok);
+
+// One completed DTLS handshake, as recorded by the info callback.
+struct Handshake {
+  std::string version;  // e.g. "DTLSv1.2"
+  std::string cipher;   // e.g. "DHE-RSA-AES256-GCM-SHA384"
+  std::string kx_type;  // server's ephemeral key-exchange key type, e.g. "DH"
+  int kx_bits = 0;      // its size, e.g. 4096 (client side only; 0 on server)
+  std::string peer_cert_type;  // peer's DTLS certificate key type, e.g. "RSA"
+  int peer_cert_bits = 0;      // its size
+  bool server = false;
+};
+
+// Handshakes completed so far in this process (for tests and diagnostics).
+std::vector<Handshake> handshakes();
+
+// Number of DTLS contexts the policy was applied to.
+std::size_t contexts_configured();
+
+// True if the cipher is one of kCipherList (i.e. no ECDHE / RSA key transport).
+bool cipher_allowed(const std::string& cipher);
+
+}  // namespace conf::media::dtls_policy

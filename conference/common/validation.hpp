@@ -1,0 +1,58 @@
+#pragma once
+
+// Address and configuration validation helpers shared by the admin CLI, the
+// server startup/reload path, and tests. Validation lives in common so it is
+// enforced identically everywhere.
+//
+// Policy (see architecture.md "Persistent configuration"): fail closed on
+// invalid input; unknown configuration keys are rejected rather than stored.
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace conf {
+
+// Strict IPv4 dotted-quad. No leading zeros, no empty octets, each 0-255.
+bool is_valid_ipv4(std::string_view s);
+
+// IPv6 in canonical (non-mapped) form: 1-8 groups of 1-4 hex digits with at
+// most one "::" abbreviation. "::" (unspecified) is rejected.
+bool is_valid_ipv6(std::string_view s);
+
+// True if s is a valid IPv4 or IPv6 address.
+bool is_valid_ip(std::string_view s);
+
+// An IPv4 or IPv6 network in CIDR form (e.g. 192.168.0.0/24, fd00::/64).
+struct IpNetwork {
+  bool v6 = false;
+  unsigned char addr[16] = {};  // network address (first 4 bytes for IPv4)
+  int prefix = 0;               // 0-32 (IPv4) or 0-128 (IPv6)
+};
+
+// Parse "addr/prefix" or a bare address (= /32 or /128). Fails closed: the
+// address must be valid (is_valid_ip) and host bits must be zero, so a typo
+// such as 192.168.0.5/24 is rejected (with the intended network in `error`)
+// instead of silently widened.
+bool parse_network(std::string_view s, IpNetwork& out, std::string& error);
+
+// Canonical text form, e.g. "192.168.0.0/24".
+std::string format_network(const IpNetwork& net);
+
+// True if `ip` (IPv4, IPv6, or IPv4-mapped IPv6 such as ::ffff:192.168.0.7)
+// lies inside `net`. Invalid addresses are never inside.
+bool ip_in_network(std::string_view ip, const IpNetwork& net);
+
+// Valid TCP/UDP port number (1-65535). 0 ("unspecified") is rejected.
+bool is_valid_port(std::uint64_t port);
+
+// Strict decimal unsigned integer parse (no sign, no whitespace, no overflow).
+bool parse_u64(std::string_view s, std::uint64_t& out);
+
+// Validates a (key, value) pair destined for server_config. On success returns
+// true; on failure returns false and writes a reason to `error`. Unknown keys
+// are rejected so the configuration surface stays typed and documented.
+bool validate_server_config(std::string_view key, std::string_view value,
+                            std::string& error);
+
+}  // namespace conf

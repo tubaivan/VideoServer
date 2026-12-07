@@ -1,0 +1,140 @@
+# Unit tests. Each unit under test has its own executable that links
+# conference-common and uses the dependency-free harness test_support.hpp.
+
+add_executable(test_protocol test_protocol.cpp)
+target_link_libraries(test_protocol PRIVATE conference-common)
+
+add_executable(test_frame test_frame.cpp)
+target_link_libraries(test_frame PRIVATE conference-common)
+
+add_executable(test_message test_message.cpp)
+target_link_libraries(test_message PRIVATE conference-common)
+
+add_executable(test_tls test_tls.cpp)
+target_link_libraries(test_tls PRIVATE conference-common)
+
+add_executable(test_validation test_validation.cpp)
+target_link_libraries(test_validation PRIVATE conference-common)
+
+add_executable(test_sqlite test_sqlite.cpp)
+target_link_libraries(test_sqlite PRIVATE conference-common)
+target_compile_definitions(test_sqlite PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_thread_pool test_thread_pool.cpp)
+target_link_libraries(test_thread_pool PRIVATE conference-common)
+
+add_executable(test_settings test_settings.cpp)
+target_link_libraries(test_settings PRIVATE conference-common)
+target_compile_definitions(test_settings PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_net test_net.cpp)
+target_link_libraries(test_net PRIVATE conference-common)
+
+add_executable(test_dtls_policy test_dtls_policy.cpp)
+target_link_libraries(test_dtls_policy PRIVATE conference-common)
+
+add_executable(test_webrtc_peer test_webrtc_peer.cpp)
+target_link_libraries(test_webrtc_peer PRIVATE conference-common)
+
+add_executable(test_mixminus test_mixminus.cpp)
+target_link_libraries(test_mixminus PRIVATE conference-common)
+
+# Manual measurement tool (not a test): run `build/tests/measure_media N`.
+add_executable(measure_media measure_media.cpp)
+target_link_libraries(measure_media PRIVATE conference-common)
+
+add_executable(test_client_settings test_client_settings.cpp)
+target_link_libraries(test_client_settings PRIVATE conference-client-lib)
+
+add_executable(test_server_client test_server_client.cpp)
+target_link_libraries(test_server_client PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_server_client PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_server_client_media test_server_client_media.cpp)
+target_link_libraries(test_server_client_media PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_server_client_media PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_rooms test_rooms.cpp)
+target_link_libraries(test_rooms PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_rooms PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_room_mixminus test_room_mixminus.cpp)
+target_link_libraries(test_room_mixminus PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_room_mixminus PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_room_mute test_room_mute.cpp)
+target_link_libraries(test_room_mute PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_room_mute PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_room_isolation test_room_isolation.cpp)
+target_link_libraries(test_room_isolation PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_room_isolation PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_rejoin test_rejoin.cpp)
+target_link_libraries(test_rejoin PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_rejoin PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_video test_video.cpp)
+target_link_libraries(test_video PRIVATE conference-common)
+
+add_executable(test_sfu test_sfu.cpp)
+target_link_libraries(test_sfu PRIVATE conference-common)
+
+add_executable(test_presenter test_presenter.cpp)
+target_link_libraries(test_presenter PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_presenter PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_test(NAME protocol COMMAND test_protocol)
+add_test(NAME frame COMMAND test_frame)
+add_test(NAME client_settings COMMAND test_client_settings)
+add_test(NAME message COMMAND test_message)
+add_test(NAME tls COMMAND test_tls)
+add_test(NAME validation COMMAND test_validation)
+add_test(NAME sqlite COMMAND test_sqlite)
+add_test(NAME thread_pool COMMAND test_thread_pool)
+add_test(NAME settings COMMAND test_settings)
+add_test(NAME net COMMAND test_net)
+add_test(NAME webrtc_peer COMMAND test_webrtc_peer)
+add_test(NAME dtls_policy COMMAND test_dtls_policy)
+add_test(NAME mixminus COMMAND test_mixminus)
+add_test(NAME server_client COMMAND test_server_client)
+add_test(NAME server_client_media COMMAND test_server_client_media)
+add_test(NAME rooms COMMAND test_rooms)
+add_test(NAME room_mixminus COMMAND test_room_mixminus)
+add_test(NAME room_mute COMMAND test_room_mute)
+add_test(NAME room_isolation COMMAND test_room_isolation)
+add_test(NAME rejoin COMMAND test_rejoin)
+add_test(NAME video COMMAND test_video)
+add_test(NAME sfu COMMAND test_sfu)
+add_test(NAME presenter COMMAND test_presenter)
+
+add_test(NAME admin_cli_smoke
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_smoke.sh
+          $<TARGET_FILE:conference-admin>
+          ${CMAKE_SOURCE_DIR}/database/schema.sql)

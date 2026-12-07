@@ -1,0 +1,101 @@
+#include "pcm_mixer.hpp"
+
+#include <gst/app/gstappsrc.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace conf::media {
+
+namespace {
+constexpr auto kMixPeriod = std::chrono::milliseconds(20);
+}
+
+void PcmMixer::add_participant(const std::string& id, GstElement* appsrc) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  participants_[id] = Participant{appsrc, {}, false};
+}
+
+void PcmMixer::remove_participant(const std::string& id) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  participants_.erase(id);
+}
+
+void PcmMixer::set_muted(const std::string& id, bool muted) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto it = participants_.find(id);
+  if (it != participants_.end()) it->second.muted = muted;
+}
+
+std::size_t PcmMixer::participant_count() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return participants_.size();
+}
+
+void PcmMixer::on_pcm(const std::string& id, GstSample* sample) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto it = participants_.find(id);
+  if (it == participants_.end()) return;
+
+  GstBuffer* buf = gst_sample_get_buffer(sample);
+  GstMapInfo map;
+  if (!gst_buffer_map(buf, &map, GST_MAP_READ)) return;
+
+  const std::int16_t* pcm = reinterpret_cast<const std::int16_t*>(map.data);
+  std::size_t n = map.size / 2;
+  GstClockTime pts = GST_BUFFER_PTS(buf);
+
+  // Store this participant's latest frame.
+  Participant& p = it->second;
+  p.latest.assign(pcm, pcm + n);
+  p.has_data = true;
+  gst_buffer_unmap(buf, &map);
+
+  // Coalesce to the frame period: a full round of mixes is emitted at most
+  // once per ~20 ms. Without this, every incoming frame re-mixed and pushed
+  // N-1 buffers, so each participant's send chain re-encoded N-1 times per
+  // round (O(N^2) total). Wall-clock throttling is robust to the slightly
+  // different PTS origins of separate client pipelines.
+  auto now = std::chrono::steady_clock::now();
+  if (emitted_ && now - last_emit_ < kMixPeriod) return;
+  last_emit_ = now;
+  emitted_ = true;
+
+  emit_mixes(n, pts);
+}
+
+void PcmMixer::emit_mixes(std::size_t n, GstClockTime pts) {
+  // Sum of all non-muted participants with data, computed once. A muted
+  // participant contributes silence to everyone else's mix.
+  scratch_.assign(n, 0);
+  for (const auto& [id, p] : participants_) {
+    if (!p.has_data || p.muted) continue;
+    std::size_t k = std::min(p.latest.size(), n);
+    for (std::size_t i = 0; i < k; ++i) scratch_[i] += p.latest[i];
+  }
+
+  // Push one mix to each participant (everyone hears everyone else's
+  // non-muted audio). The recipient's own contribution is subtracted only if
+  // it was actually added (i.e. they are unmuted with data).
+  for (const auto& [id, p] : participants_) {
+    std::size_t k =
+        (p.has_data && !p.muted) ? std::min(p.latest.size(), n) : 0;
+    GstBuffer* out = gst_buffer_new_allocate(nullptr, n * 2, nullptr);
+    GstMapInfo om;
+    if (gst_buffer_map(out, &om, GST_MAP_WRITE)) {
+      std::int16_t* dst = reinterpret_cast<std::int16_t*>(om.data);
+      for (std::size_t i = 0; i < n; ++i) {
+        std::int32_t v = scratch_[i] - (i < k ? p.latest[i] : 0);
+        if (v > 32767) v = 32767;
+        else if (v < -32768) v = -32768;
+        dst[i] = static_cast<std::int16_t>(v);
+      }
+      gst_buffer_unmap(out, &om);
+    }
+    GST_BUFFER_PTS(out) = pts;
+    if (n > 0) GST_BUFFER_DURATION(out) = n * GST_SECOND / 48000;
+    gst_app_src_push_buffer(GST_APP_SRC(p.appsrc), out);
+  }
+}
+
+}  // namespace conf::media

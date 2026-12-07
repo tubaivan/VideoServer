@@ -1,0 +1,113 @@
+#pragma once
+
+// Qt5 GUI client (M5). A thin bridge between the console ConferenceClient (control
+// + WebRTC media) and a QWidgets UI. The controller runs the blocking connect and
+// receive loop on a worker thread and forwards control events to the UI thread
+// via queued signal/slot connections (the Qt UI runs on the main thread only).
+
+#include "client.hpp"
+#include "config.hpp"
+#include "message.hpp"
+
+#include <QMainWindow>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <atomic>
+#include <memory>
+#include <thread>
+
+class QLabel;
+class QListWidget;
+class QPushButton;
+class QCheckBox;
+class QComboBox;
+
+namespace conf_gui {
+
+// Owns the ConferenceClient and its worker thread; emits events for the UI.
+class ClientController : public QObject {
+  Q_OBJECT
+ public:
+  explicit ClientController(conf::ClientConfig cfg, QObject* parent = nullptr);
+  ~ClientController() override;
+
+  // Begin connect + receive on the worker thread. Safe to call once.
+  void start();
+
+  // Enumerate audio capture/playback devices (GstDeviceMonitor) and emit
+  // devicesEnumerated. Call on the main thread before start().
+  void enumerateDevices();
+
+  // Current display name (defaults to the compiled-in CONF_CLIENT_NAME).
+  QString displayName() const { return QString::fromStdString(name_); }
+
+ public slots:
+  void joinRoom(const QString& room);
+  void leaveRoom();
+  void setMuted(bool muted);
+  void refreshRooms();
+  void setAudioDevice(const QString& source, const QString& sink);
+  void setName(const QString& name);
+
+ signals:
+  void statusChanged(const QString& status);
+  void connected();
+  void connectionFailed(const QString& reason);
+  void disconnected();
+  void roomsReceived(const QStringList& rooms);
+  void participantSnapshot(const QString& room, const QVariantList& participants);
+  void participantUpdate(const QString& room, const QString& event,
+                         const QVariantMap& participant);
+  void errorReceived(const QString& reason);
+  void devicesEnumerated(const QVariantList& sources, const QVariantList& sinks);
+
+ private:
+  void run();  // worker thread: connect, hello, media, then the receive loop
+  void handle(const conf::Message& msg);
+
+  conf::ClientConfig cfg_;
+  std::unique_ptr<conf::ConferenceClient> client_;
+  std::thread worker_;
+  std::atomic<bool> running_{false};
+  std::string name_;
+};
+
+// The main window: connection status, room selector, participant list, mute.
+class MainWindow : public QMainWindow {
+  Q_OBJECT
+ public:
+  explicit MainWindow(ClientController& controller, QWidget* parent = nullptr);
+  ~MainWindow() override;
+
+ private slots:
+  void onConnect();
+  void onJoin();
+  void onLeave();
+  void onMute(bool muted);
+  void onTalkPressed();
+  void onTalkReleased();
+
+ private:
+  void rebuildParticipants(const QVariantList& participants);
+
+  ClientController& controller_;
+  QLabel* status_label_ = nullptr;
+  QListWidget* room_list_ = nullptr;
+  QListWidget* participant_list_ = nullptr;
+  QCheckBox* mute_check_ = nullptr;
+  QPushButton* connect_button_ = nullptr;
+  QPushButton* join_button_ = nullptr;
+  QPushButton* leave_button_ = nullptr;
+  QPushButton* talk_button_ = nullptr;
+  QComboBox* source_combo_ = nullptr;
+  QComboBox* sink_combo_ = nullptr;
+
+  QString current_room_;
+  QVariantList participants_;
+};
+
+}  // namespace conf_gui

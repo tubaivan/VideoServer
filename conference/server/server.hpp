@@ -1,0 +1,93 @@
+#pragma once
+
+// Headless control-channel server: async mutual-TLS (coroutines) accept loop,
+// authorizes each connection by client-certificate pin + the client's network
+// (SQLite `clients`), and handles the hello/welcome, room and media signaling
+// messages.
+
+#include "settings.hpp"
+#include "schema.hpp"
+#include "sqlite.hpp"
+#include "thread_pool.hpp"
+#include "tls.hpp"
+#include "async_tls.hpp"
+#include "media/gst_runtime.hpp"
+#include "media/pcm_mixer.hpp"
+#include "room_manager.hpp"
+
+#include <boost/asio.hpp>
+#include <boost/asio/awaitable.hpp>
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <mutex>
+#include <string>
+
+namespace conf {
+
+// Enable/disable debug logging to stderr (from the --verbose CLI flag). The
+// server logs connection lifecycle, authorization, room membership, media
+// signaling, and per-participant audio activity when enabled.
+void set_server_verbose(bool on);
+
+class ConferenceServer {
+ public:
+  ConferenceServer(ServerSettings settings, std::string db_path);
+  ~ConferenceServer();
+
+  ConferenceServer(const ConferenceServer&) = delete;
+  ConferenceServer& operator=(const ConferenceServer&) = delete;
+
+  // Load the TLS context, bind/listen, open+validate the DB, and start the async
+  // accept loop. Throws std::runtime_error on failure (fail closed).
+  void start();
+
+  // Stop the acceptor and the io_context workers. Safe to call multiple times.
+  void stop();
+
+  std::uint16_t port() const { return port_; }
+  const std::string& bound_address() const { return bound_address_; }
+  int received_buffers() const { return received_buffers_.load(); }
+
+ private:
+  boost::asio::awaitable<void> accept_loop();
+  boost::asio::awaitable<void> handle_connection(boost::asio::ip::tcp::socket socket,
+                                                 std::string peer_ip);
+  // Look up the client by its certificate SPKI pin. Returns the client's name
+  // when the pin belongs to an enabled client whose address matches `ip`;
+  // otherwise std::nullopt with `why` set (for the log).
+  std::optional<std::string> authorize_peer(const std::string& ip,
+                                            const std::string& cert_pin,
+                                            std::string& why);
+  void register_conn(std::shared_ptr<AsyncSsl> conn);
+  void unregister_conn(const std::shared_ptr<AsyncSsl>& conn);
+  std::shared_ptr<media::PcmMixer> get_mixer(const std::string& room);
+
+  ServerSettings settings_;
+  std::string db_path_;
+  ThreadPool pool_;
+  SslContext ssl_ctx_;
+  boost::asio::ip::tcp::acceptor acceptor_;
+  std::atomic<bool> running_{false};
+  std::string bound_address_;
+  std::uint16_t port_ = 0;
+  std::unique_ptr<SqliteDb> db_;
+  std::mutex db_mutex_;
+  media::GstRuntime rt_;
+  RoomManager room_manager_;
+  std::atomic<int> received_buffers_{0};
+
+  // Live connections, so stop() can close them and let their coroutines finish
+  // (destroying their WebRtcPeer) before rt_ and pool_ are torn down.
+  std::mutex conn_mutex_;
+  std::vector<std::shared_ptr<AsyncSsl>> conns_;
+
+  // Per-room mix-minus mixers, keyed by room name.
+  std::mutex mixers_mutex_;
+  std::map<std::string, std::shared_ptr<media::PcmMixer>> mixers_;
+};
+
+}  // namespace conf

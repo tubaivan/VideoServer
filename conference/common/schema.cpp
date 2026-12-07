@@ -1,0 +1,85 @@
+#include "schema.hpp"
+
+#include <stdexcept>
+#include <string>
+
+namespace conf {
+
+namespace {
+
+// 1 -> 2: clients.ip becomes clients.network (exact IP -> /32 or /128), a
+// nullable unique cert_pin is added, and names become unique (duplicates get a
+// "-<id>" suffix). Migrated clients have no certificate yet and cannot connect
+// until `conference-admin <db> client set-cert <name> <crt>` is run.
+//
+// SQLite cannot alter a column in place; this is the documented
+// create-copy-drop-rename procedure (foreign keys are disabled by the caller so
+// that dropping the old table does not cascade into room_members, whose
+// client_id values are preserved).
+constexpr const char* kMigration2 = R"sql(
+CREATE TABLE clients_v2 (
+  id       INTEGER PRIMARY KEY,
+  name     TEXT NOT NULL UNIQUE,
+  network  TEXT NOT NULL,
+  cert_pin TEXT UNIQUE CHECK (cert_pin IS NULL OR length(cert_pin) = 64),
+  enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+);
+INSERT INTO clients_v2 (id, name, network, cert_pin, enabled)
+  SELECT c.id,
+         CASE WHEN EXISTS (SELECT 1 FROM clients d
+                           WHERE d.name = c.name AND d.id < c.id)
+              THEN c.name || '-' || c.id ELSE c.name END,
+         c.ip || CASE WHEN instr(c.ip, ':') > 0 THEN '/128' ELSE '/32' END,
+         NULL,
+         c.enabled
+  FROM clients c;
+DROP TABLE clients;
+ALTER TABLE clients_v2 RENAME TO clients;
+INSERT INTO schema_version (version) VALUES (2);
+)sql";
+
+void apply(SqliteDb& db, int to, const char* sql) {
+  db.exec("PRAGMA foreign_keys = OFF;");
+  try {
+    Transaction txn(db);
+    db.exec(sql);
+    Statement fk(db, "PRAGMA foreign_key_check;");
+    if (fk.step())
+      throw std::runtime_error("migration " + std::to_string(to) +
+                               ": foreign key check failed");
+    txn.commit();
+  } catch (...) {
+    db.exec("PRAGMA foreign_keys = ON;");
+    throw;
+  }
+  db.exec("PRAGMA foreign_keys = ON;");
+}
+
+}  // namespace
+
+int schema_version(SqliteDb& db) {
+  try {
+    Statement st(db, "SELECT COALESCE(MAX(version), 0) FROM schema_version;");
+    return st.step() ? st.column_int(0) : 0;
+  } catch (const SqliteError&) {
+    return 0;  // no schema_version table
+  }
+}
+
+int migrate(SqliteDb& db) {
+  int v = schema_version(db);
+  if (v == 0)
+    throw std::runtime_error("database not initialized (no schema_version)");
+  if (v > kSchemaVersion)
+    throw std::runtime_error("database schema version " + std::to_string(v) +
+                             " is newer than this build supports (" +
+                             std::to_string(kSchemaVersion) + ")");
+  int applied = 0;
+  if (v < 2) {
+    apply(db, 2, kMigration2);
+    ++applied;
+  }
+  return applied;
+}
+
+}  // namespace conf

@@ -1,0 +1,151 @@
+#include "net.hpp"
+
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <csignal>
+#include <stdexcept>
+
+namespace conf::net {
+
+namespace {
+// Ensure SIGPIPE is ignored process-wide before any socket write: a write to a
+// peer that already closed its connection must return EPIPE, not kill us. This
+// runs once (idempotent) on the first socket setup, which always precedes I/O.
+void ignore_sigpipe() {
+  static const bool once = [] {
+    std::signal(SIGPIPE, SIG_IGN);
+    return true;
+  }();
+  (void)once;
+}
+}  // namespace
+
+std::string sockaddr_to_ip(const sockaddr* sa) {
+  char buf[INET6_ADDRSTRLEN] = {0};
+  if (sa->sa_family == AF_INET) {
+    const auto* sin = reinterpret_cast<const sockaddr_in*>(sa);
+    inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
+  } else if (sa->sa_family == AF_INET6) {
+    const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(sa);
+    inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf));
+  } else {
+    return {};
+  }
+  return buf;
+}
+
+int tcp_listen(const std::string& ip, std::uint16_t port) {
+  ignore_sigpipe();
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_PASSIVE;
+  addrinfo* res = nullptr;
+  const char* node = ip.empty() ? nullptr : ip.c_str();
+  int rc = getaddrinfo(node, std::to_string(port).c_str(), &hints, &res);
+  if (rc != 0)
+    throw std::runtime_error("getaddrinfo failed: " +
+                             std::string(gai_strerror(rc)));
+
+  int fd = -1;
+  for (addrinfo* ai = res; ai; ai = ai->ai_next) {
+    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) continue;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 &&
+        listen(fd, SOMAXCONN) == 0) {
+      freeaddrinfo(res);
+      return fd;
+    }
+    close(fd);
+  }
+  freeaddrinfo(res);
+  throw std::runtime_error("cannot bind/listen on " + ip + ":" +
+                           std::to_string(port));
+}
+
+int tcp_connect(const std::string& server_ip, std::uint16_t port,
+                const std::string& source_ip) {
+  ignore_sigpipe();
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* res = nullptr;
+  int rc = getaddrinfo(server_ip.c_str(), std::to_string(port).c_str(), &hints,
+                       &res);
+  if (rc != 0)
+    throw std::runtime_error("cannot resolve server: " + server_ip);
+
+  for (addrinfo* ai = res; ai; ai = ai->ai_next) {
+    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) continue;
+
+    if (!source_ip.empty()) {
+      addrinfo sh{};
+      sh.ai_family = ai->ai_family;
+      sh.ai_socktype = SOCK_STREAM;
+      sh.ai_flags = AI_NUMERICHOST;
+      addrinfo* sres = nullptr;
+      if (getaddrinfo(source_ip.c_str(), nullptr, &sh, &sres) != 0 || !sres) {
+        if (sres) freeaddrinfo(sres);
+        close(fd);
+        continue;
+      }
+      int b = bind(fd, sres->ai_addr, sres->ai_addrlen);
+      freeaddrinfo(sres);
+      if (b != 0) {
+        close(fd);
+        continue;
+      }
+    }
+
+    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+      freeaddrinfo(res);
+      return fd;
+    }
+    close(fd);
+  }
+  freeaddrinfo(res);
+  throw std::runtime_error("cannot connect to " + server_ip + ":" +
+                           std::to_string(port));
+}
+
+std::uint16_t tcp_local_port(int fd) {
+  sockaddr_storage ss{};
+  socklen_t len = sizeof(ss);
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &len) != 0) return 0;
+  if (ss.ss_family == AF_INET)
+    return ntohs(reinterpret_cast<sockaddr_in*>(&ss)->sin_port);
+  if (ss.ss_family == AF_INET6)
+    return ntohs(reinterpret_cast<sockaddr_in6*>(&ss)->sin6_port);
+  return 0;
+}
+
+std::string tcp_local_ip(int fd) {
+  sockaddr_storage ss{};
+  socklen_t len = sizeof(ss);
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &len) != 0) return {};
+  return sockaddr_to_ip(reinterpret_cast<sockaddr*>(&ss));
+}
+
+std::string tcp_peer_ip(int fd) {
+  sockaddr_storage ss{};
+  socklen_t len = sizeof(ss);
+  if (getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) != 0) return {};
+  return sockaddr_to_ip(reinterpret_cast<sockaddr*>(&ss));
+}
+
+void set_socket_timeouts(int fd, int seconds) {
+  struct timeval tv;
+  tv.tv_sec = seconds;
+  tv.tv_usec = 0;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+}  // namespace conf::net

@@ -1,0 +1,20 @@
+# Build trees
+conference/build*/
+compile_commands.json
+
+# Secrets and runtime data: certificates, private keys, pins, databases
+conference/certs/
+*.key
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Large binary (gzip) spec, kept out of the repository
+/architecture.md
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

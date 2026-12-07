@@ -1,0 +1,96 @@
+#pragma once
+
+// Console client for the pinned-TLS control channel. The configuration is
+// compiled in (see ClientConfig): server VPN IP, control port, the server SPKI
+// pin and this client's certificate. All failures fail closed.
+//
+// Beyond the control protocol (hello/welcome/ping/pong), it hosts a WebRtcPeer
+// (answerer) that receives audio and exchanges SDP/ICE over the control channel
+// via media.offer/answer/ice messages.
+
+#include "config.hpp"
+#include "message.hpp"
+#include "tls.hpp"
+#include "media/gst_runtime.hpp"
+#include "media/webrtc_peer.hpp"
+
+#include <memory>
+#include <mutex>
+#include <string>
+
+namespace conf {
+
+class ConferenceClient {
+ public:
+  explicit ConferenceClient(ClientConfig cfg);
+  ~ConferenceClient();
+
+  ConferenceClient(const ConferenceClient&) = delete;
+  ConferenceClient& operator=(const ConferenceClient&) = delete;
+
+  // Connect to the server from any local address (or cfg.source_ip if set)
+  // and complete the mutual-TLS handshake with server SPKI pin enforcement.
+  // Throws std::runtime_error on any failure (bind, connect, client
+  // certificate, handshake, pin mismatch).
+  void connect();
+
+  // Send a framed message. Thread-safe. Returns false on write failure.
+  bool send(const Message& msg);
+
+  // Receive a framed message. Returns false on EOF/close. Throws ProtocolError
+  // on an oversize frame.
+  bool receive(Message& out);
+
+  // Create the media peer (answerer) with an audio receive chain; `fn` is
+  // called for each decoded audio buffer. Answers are sent as media.answer,
+  // ICE candidates as media.ice.
+  void start_media(media::WebRtcPeer::AudioBufferFn fn);
+
+  // Start media with real audio: microphone capture (autoaudiosrc) for the send
+  // side and speaker playback (autoaudiosink) for the receive side. Replaces
+  // start_media() + add_media_source() for an interactive client.
+  void start_real_audio();
+
+  // Override the audio capture/playback devices (PulseAudio names) used by the
+  // next start_real_audio(). Empty strings mean "system default".
+  void set_audio_devices(const std::string& source, const std::string& sink);
+
+  // Add a synthetic audio source to the media peer (for bidirectional audio).
+  // Must be called after start_media() and before the offer is answered.
+  // `wave` selects the audiotestsrc waveform ("sine", "silence", ...).
+  void add_media_source(const std::string& wave = "sine");
+
+  // Route an incoming control message to the media peer. Returns true if the
+  // message was consumed (media.offer / media.ice).
+  bool route_media(const Message& msg);
+
+  media::WebRtcPeer* peer() const { return peer_.get(); }
+  bool connected() const { return ssl_ != nullptr; }
+
+  // Shut down the socket (unblocks a pending receive) without freeing the SSL
+  // object; call close() once the reader has exited.
+  void shutdown();
+
+  void close();
+
+ private:
+  // (Re)create the answerer peer with the media mode chosen by start_media() or
+  // start_real_audio(). Used for the first join and again on re-join.
+  void recreate_media();
+
+  ClientConfig cfg_;
+  SslContext ssl_ctx_;
+  SSL* ssl_ = nullptr;
+  int fd_ = -1;
+
+  std::mutex write_mutex_;
+  media::GstRuntime rt_;
+  std::shared_ptr<media::WebRtcPeer> peer_;
+  bool offer_received_ = false;  // set after the first media offer (for re-join)
+
+  media::WebRtcPeer::AudioBufferFn audio_fn_;  // synthetic-audio receive callback
+  std::string audio_wave_;                     // synthetic-audio waveform
+  bool real_audio_ = false;                    // start_real_audio() was used
+};
+
+}  // namespace conf

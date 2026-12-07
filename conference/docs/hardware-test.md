@@ -1,0 +1,174 @@
+# Real-hardware test guide
+
+Verifies the audio path end-to-end with a real microphone and speaker — the
+parts the headless CI cannot cover: echo cancellation, device selection,
+push-to-talk and the speaking indicator.
+
+Trust model (since 2026-12-07, see `decisions.md` "No elliptic curves, mutual
+TLS, client networks"): the server and every client have their own RSA-4096
+certificate. The client pins the server's certificate (compiled in); the server
+identifies each client by its certificate pin and only accepts it from the
+client's network (CIDR). Key exchange is `ffdhe4096`; no elliptic curves are
+used on the control channel.
+
+## 0. Packages (Debian 13 / Ubuntu 22.04+)
+
+```sh
+sudo apt install \
+  build-essential cmake ninja-build pkg-config \
+  libssl-dev libsqlite3-dev nlohmann-json3-dev \
+  libboost-dev libboost-program-options-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  gstreamer1.0-nice gstreamer1.0-pulseaudio gstreamer1.0-tools \
+  qtbase5-dev pulseaudio-utils
+```
+
+`pulseaudio-utils` provides `pactl`, which the GUI uses to list microphones and
+speakers (works with PipeWire via `pipewire-pulse`). Without it the device
+lists are empty.
+
+## 1. Build
+
+```sh
+cd conference
+cmake -B build -G Ninja && cmake --build build
+```
+
+## 2. Server certificate + pin (on the server)
+
+```sh
+scripts/gen_cert.sh certs 10.10.0.5      # the server's address
+PIN=$(cat certs/server.pin)
+```
+
+The server refuses EC keys and RSA keys under 3072 bits, so a certificate made
+by an older `gen_cert.sh` (P-256) must be regenerated, and every client rebuilt
+with the new pin.
+
+## 3. Client certificates (one per participant)
+
+```sh
+scripts/gen_client_cert.sh alice         # -> certs/clients/alice.{crt,key,pin}
+```
+
+Copy `alice.crt` and `alice.key` to alice's machine as
+`~/.config/conference/client.crt` and `~/.config/conference/client.key`
+(`chmod 600` the key). The key never goes to the server; the server only needs
+the `.crt` (or the pin).
+
+## 4. Database (clients + rooms)
+
+```sh
+ADMIN=build/admin/conference-admin
+DB=certs/db.sqlite
+$ADMIN "$DB" init --schema database/schema.sql
+$ADMIN "$DB" config set cert_path certs/server.crt
+$ADMIN "$DB" config set key_path  certs/server.key
+$ADMIN "$DB" client add alice 192.168.0.0/24 certs/clients/alice.crt
+$ADMIN "$DB" room add general 20
+$ADMIN "$DB" client list
+```
+
+`<network>` is CIDR (`192.168.0.0/24`, `fd00::/64`) or a single address
+(`10.10.0.10` = `/32`). Several clients may share a network.
+
+Other client commands: `set-network`, `set-cert`, `set-enabled`, `remove`
+(all by name).
+
+**Existing database from before 2026-12-07** (clients keyed by IP):
+
+```sh
+$ADMIN "$DB" migrate                      # ip -> network (/32), keeps rooms
+$ADMIN "$DB" client set-cert alice certs/clients/alice.crt
+```
+
+Migrated clients have no certificate and cannot connect until `set-cert`. The
+server refuses to start on an un-migrated database.
+
+## 5. Server
+
+```sh
+build/server/conference-server --db "$DB" --bind-ip 0.0.0.0
+# or with flags: --cert certs/server.crt --key certs/server.key
+```
+
+Rejected connections are logged with the reason (no client certificate,
+unknown certificate, address outside the client's network, disabled).
+
+## 6. GUI clients (one per participant)
+
+Build the GUI client with the server's pin:
+
+```sh
+cmake -B build-client -G Ninja \
+  -DCONF_CLIENT_PIN="$PIN" \
+  -DCONF_CLIENT_NAME=alice \
+  -DCONF_CLIENT_SERVER_IP=10.10.0.5 \
+  -DCONF_CLIENT_PORT=8443
+cmake --build build-client --target conference-client-gui
+build-client/client/conference-client-gui
+```
+
+The client connects from any local address (the kernel picks the interface),
+so no local IP is configured. The same binary can be used by every participant;
+what differs is the certificate in `~/.config/conference/` and, optionally, the
+config file below.
+
+### Client config file (optional)
+
+`~/.config/conference/client.conf` overrides the compiled-in defaults; the
+command line overrides both:
+
+```ini
+server_ip    = 192.168.0.5       # e.g. the server's LAN address instead of VPN
+port         = 8443
+name         = alice
+cert         = client.crt        # relative to this file's directory
+key          = client.key
+audio_source = echo-cancel-source
+audio_sink   = echo-cancel-sink
+```
+
+```sh
+conference-client-gui --server-ip 192.168.0.5   # one-off override
+conference-client-gui --config other.conf
+conference-client-gui --print-config            # show the effective settings
+```
+
+The server pin cannot be set in the config file; it stays compiled in.
+
+## 7. What to check
+
+1. **Connect** — click Connect; status shows "Connected as …".
+2. **Rooms** — room list populates; Join "general"; participant list shows
+   everyone with muted indicators.
+3. **Device selection** — the Microphone/Speaker dropdowns list PulseAudio
+   devices; selecting one routes capture/playback through it.
+4. **Speaking indicator** — when someone talks, a 🔊 prefix appears next to
+   their name (driven by the server's per-participant energy broadcast).
+5. **Mute / push-to-talk** — the mute checkbox silences you; holding the
+   "Push to Talk" button (or spacebar) unmutes only while held.
+6. **Echo cancellation** — with the mic near the speaker, the far end should
+   **not** hear their own voice echoed back (`webrtcdsp` AEC on the mic path).
+   Speak in one room, two clients on separate machines for the cleanest test.
+7. **Leave / reconnect** — leaving drops your audio from the mix; rejoining
+   re-negotiates cleanly.
+8. **Idle connection** — stay connected without joining a room for a minute;
+   the client must not disconnect (it pings every 4 s).
+9. **Access control** — a client without a certificate, with an unregistered
+   certificate, or from outside its network is refused (see the server log).
+
+## Known limitations
+
+- Echo cancellation and the speaking indicator need a real mic + speaker; the
+  headless suite exercises only the synthetic-audio path.
+- Device selection enumerates PulseAudio devices (`pactl`); the default path
+  (autoaudiosrc/autoaudiosink) is cross-platform.
+- The media plane (WebRTC DTLS-SRTP inside `webrtcbin`) is forced to DHE
+  ffdhe4096 with RSA-4096 certificates, and the peer certificate must match
+  the SDP fingerprint (hooks in our executables; see `decisions.md`). Each
+  handshake is logged:
+  `[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096`.
+  `ECDHE`, `NOT ALLOWED`, `BELOW POLICY` or `REJECTED` there means a problem
+  (or an attack) — no media flows for a rejected handshake.

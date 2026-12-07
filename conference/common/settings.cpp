@@ -1,0 +1,114 @@
+#include "settings.hpp"
+
+#include "validation.hpp"
+
+#include <boost/program_options.hpp>
+
+namespace conf {
+
+namespace {
+
+std::string get_config(SqliteDb& db, std::string_view key,
+                       std::string_view default_value) {
+  Statement st(db, "SELECT value FROM server_config WHERE key = ?1;");
+  st.bind(1, key);
+  if (st.step()) return st.column_text(0);
+  return std::string(default_value);
+}
+
+}  // namespace
+
+ServerSettings load_settings(SqliteDb& db) {
+  ServerSettings s;
+
+  s.bind_ip = get_config(db, "bind_ip", "");
+
+  std::uint64_t port = 0;
+  if (parse_u64(get_config(db, "control_port",
+                           std::to_string(kDefaultControlPort)),
+                port) &&
+      is_valid_port(port)) {
+    s.control_port = static_cast<std::uint16_t>(port);
+  }
+
+  std::uint64_t threads = 0;
+  if (parse_u64(get_config(db, "io_threads", "0"), threads) && threads <= 4096) {
+    s.io_threads = static_cast<std::size_t>(threads);
+  }
+
+  std::uint64_t maxc = 0;
+  if (parse_u64(get_config(db, "max_clients", "0"), maxc)) {
+    s.max_clients = static_cast<std::size_t>(maxc);
+  }
+
+  s.cert_path = get_config(db, "cert_path", "");
+  s.key_path = get_config(db, "key_path", "");
+
+  return s;
+}
+
+bool parse_cli_options(const std::vector<std::string>& args, CliOptions& out,
+                       std::string& error) {
+  namespace po = boost::program_options;
+
+  po::options_description desc("Allowed options");
+  desc.add_options()
+      ("help,h", "print usage")
+      ("db", po::value<std::string>(), "SQLite database path")
+      ("bind-ip", po::value<std::string>(), "bind address (override)")
+      ("control-port", po::value<unsigned int>(), "control port (override)")
+      ("io-threads", po::value<std::size_t>(), "I/O thread count (0 = auto)")
+      ("cert", po::value<std::string>(), "TLS certificate path")
+      ("key", po::value<std::string>(), "TLS private key path")
+      ("verbose,v", "enable debug logging to stderr");
+
+  po::variables_map vm;
+  try {
+    po::store(po::command_line_parser(args).options(desc).run(), vm);
+    po::notify(vm);
+  } catch (const po::error& e) {
+    error = e.what();
+    return false;
+  }
+
+  out = CliOptions{};
+  if (vm.count("help")) out.help = true;
+  if (vm.count("verbose")) out.verbose = true;
+  if (vm.count("db")) out.db_path = vm["db"].as<std::string>();
+  if (vm.count("bind-ip")) out.bind_ip = vm["bind-ip"].as<std::string>();
+
+  if (vm.count("control-port")) {
+    unsigned int p = vm["control-port"].as<unsigned int>();
+    if (!is_valid_port(p)) {
+      error = "control-port must be 1-65535";
+      return false;
+    }
+    out.control_port = static_cast<std::uint16_t>(p);
+    out.has_control_port = true;
+  }
+
+  if (vm.count("io-threads")) {
+    std::size_t n = vm["io-threads"].as<std::size_t>();
+    if (n > 4096) {
+      error = "io-threads must be 0-4096";
+      return false;
+    }
+    out.io_threads = n;
+    out.has_io_threads = true;
+  }
+
+  if (vm.count("cert")) out.cert_path = vm["cert"].as<std::string>();
+  if (vm.count("key")) out.key_path = vm["key"].as<std::string>();
+
+  return true;
+}
+
+void apply_overrides(ServerSettings& s, const CliOptions& o) {
+  if (!o.bind_ip.empty()) s.bind_ip = o.bind_ip;
+  if (o.has_control_port) s.control_port = o.control_port;
+  if (o.has_io_threads) s.io_threads = o.io_threads;
+  if (!o.cert_path.empty()) s.cert_path = o.cert_path;
+  if (!o.key_path.empty()) s.key_path = o.key_path;
+}
+
+}  // namespace conf

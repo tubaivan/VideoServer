@@ -1,0 +1,160 @@
+#include "client.hpp"
+
+#include "net.hpp"
+#include "tls_transport.hpp"
+
+#include <openssl/ssl.h>
+
+#include <unistd.h>
+
+#include <stdexcept>
+#include <utility>
+
+namespace conf {
+
+ConferenceClient::ConferenceClient(ClientConfig cfg) : cfg_(std::move(cfg)) {}
+
+ConferenceClient::~ConferenceClient() { close(); }
+
+void ConferenceClient::connect() {
+  // Reset any previous connection/peer (reconnect support).
+  close();
+  peer_.reset();
+  offer_received_ = false;
+
+  fd_ = net::tcp_connect(cfg_.server_vpn_ip, cfg_.control_port,
+                         cfg_.source_ip);
+  net::set_socket_timeouts(fd_, 10);
+
+  ssl_ctx_ = make_client_ssl_context(cfg_.client_cert_path, cfg_.client_key_path);
+  ssl_ = SSL_new(ssl_ctx_.get());
+  if (!ssl_) {
+    close();
+    throw std::runtime_error("SSL_new failed");
+  }
+  SSL_set_fd(ssl_, fd_);
+  // Allow concurrent read (receive on caller thread) + write (media callbacks
+  // on GStreamer threads).
+  SSL_set_mode(ssl_, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
+                         SSL_MODE_ENABLE_PARTIAL_WRITE);
+  ssl_enforce_pin(ssl_, cfg_.server_spki_sha256);
+
+  if (SSL_connect(ssl_) != 1) {
+    SSL_free(ssl_);
+    ssl_ = nullptr;
+    ::close(fd_);
+    fd_ = -1;
+    throw std::runtime_error(
+        "TLS handshake failed (pin mismatch or server unavailable)");
+  }
+}
+
+bool ConferenceClient::send(const Message& msg) {
+  if (!ssl_) return false;
+  std::lock_guard<std::mutex> lk(write_mutex_);
+  return ssl_write_frame(ssl_, msg.serialize());
+}
+
+bool ConferenceClient::receive(Message& out) {
+  if (!ssl_) return false;
+  std::string payload;
+  if (!ssl_read_frame(ssl_, kMaxFrameSize, payload)) return false;
+  out = Message::parse(payload);
+  return true;
+}
+
+void ConferenceClient::recreate_media() {
+  peer_ = std::make_shared<media::WebRtcPeer>(rt_);
+  peer_->set_on_sdp([this](const std::string& type, const std::string& sdp) {
+    if (type == "answer") {
+      Message m;
+      m.type = MessageType::MediaAnswer;
+      m.payload = {{"sdp", sdp}};
+      send(m);
+    }
+  });
+  peer_->set_on_ice([this](int mline, const std::string& cand) {
+    Message m;
+    m.type = MessageType::MediaIce;
+    m.payload = {{"mline", mline}, {"candidate", cand}};
+    send(m);
+  });
+
+  if (real_audio_) {
+    peer_->enable_speaker(cfg_.audio_sink);
+    peer_->enable_echo_cancellation();
+    peer_->add_mic_source(cfg_.audio_source);
+  } else {
+    peer_->enable_audio_receive(audio_fn_);
+    if (!audio_wave_.empty()) peer_->add_audio_source(audio_wave_);
+  }
+}
+
+void ConferenceClient::start_media(media::WebRtcPeer::AudioBufferFn fn) {
+  audio_fn_ = std::move(fn);
+  real_audio_ = false;
+  recreate_media();
+}
+
+void ConferenceClient::add_media_source(const std::string& wave) {
+  audio_wave_ = wave;
+  if (peer_) peer_->add_audio_source(wave);
+}
+
+void ConferenceClient::set_audio_devices(const std::string& source,
+                                         const std::string& sink) {
+  cfg_.audio_source = source;
+  cfg_.audio_sink = sink;
+}
+
+void ConferenceClient::start_real_audio() {
+  real_audio_ = true;
+  if (!peer_) recreate_media();
+}
+
+bool ConferenceClient::route_media(const Message& msg) {
+  if (!peer_) return false;
+  if (msg.type == MessageType::MediaOffer) {
+    if (msg.payload.contains("sdp") && msg.payload["sdp"].is_string()) {
+      // A fresh offer on an already-negotiated peer is a re-join: the server
+      // creates a new offerer per join, so tear down our old answerer and
+      // recreate it (a single webrtcbin can't cleanly renegotiate a new DTLS
+      // session).
+      if (offer_received_) {
+        peer_.reset();
+        recreate_media();
+      }
+      offer_received_ = true;
+      peer_->set_remote_description("offer",
+                                    msg.payload["sdp"].get<std::string>());
+    }
+    return true;
+  }
+  if (msg.type == MessageType::MediaIce) {
+    if (msg.payload.contains("mline") && msg.payload.contains("candidate")) {
+      peer_->add_ice_candidate(msg.payload["mline"].get<int>(),
+                               msg.payload["candidate"].get<std::string>());
+    }
+    return true;
+  }
+  return false;
+}
+
+void ConferenceClient::shutdown() {
+  if (fd_ >= 0) {
+    ::shutdown(fd_, SHUT_RDWR);
+  }
+}
+
+void ConferenceClient::close() {
+  if (ssl_) {
+    SSL_free(ssl_);
+    ssl_ = nullptr;
+  }
+  if (fd_ >= 0) {
+    ::close(fd_);
+    fd_ = -1;
+  }
+}
+
+}  // namespace conf

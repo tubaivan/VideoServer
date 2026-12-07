@@ -1,0 +1,54 @@
+-- Internal Conference — current schema (version 2; see common/schema.hpp).
+-- Matches the proposed tables in architecture.md "Persistent configuration".
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_version (
+  version    INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Singleton typed settings (bind IP, port, cert/key paths, limits).
+CREATE TABLE IF NOT EXISTS server_config (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Media defaults (codec, bitrate, resolution, fps).
+CREATE TABLE IF NOT EXISTS media_config (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Authorized clients (schema version 2). Identity is the client
+-- certificate's SPKI SHA-256 pin (mutual TLS); the connection must also come
+-- from inside the client's network (CIDR, e.g. 192.168.0.0/24 or a single
+-- 10.10.0.10/32). cert_pin may be NULL only for clients migrated from
+-- version 1 that have not been issued a certificate yet (they cannot connect).
+CREATE TABLE IF NOT EXISTS clients (
+  id       INTEGER PRIMARY KEY,
+  name     TEXT NOT NULL UNIQUE,
+  network  TEXT NOT NULL,
+  cert_pin TEXT UNIQUE CHECK (cert_pin IS NULL OR length(cert_pin) = 64),
+  enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+);
+
+-- Conference rooms.
+CREATE TABLE IF NOT EXISTS rooms (
+  id       INTEGER PRIMARY KEY,
+  name     TEXT NOT NULL UNIQUE,
+  enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  capacity INTEGER NOT NULL DEFAULT 20 CHECK (capacity > 0)
+);
+
+-- Optional per-room ACL. Empty table means "enabled clients may join any room".
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id   INTEGER NOT NULL REFERENCES rooms(id)   ON DELETE CASCADE,
+  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  PRIMARY KEY (room_id, client_id)
+);
+
+-- A fresh database is created at the current version. An existing database
+-- already has a schema_version row, so nothing is recorded here and
+-- conference-admin's migrate step upgrades it (common/schema.cpp).
+INSERT INTO schema_version (version)
+  SELECT 2 WHERE NOT EXISTS (SELECT 1 FROM schema_version);

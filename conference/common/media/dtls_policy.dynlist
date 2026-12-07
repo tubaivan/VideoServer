@@ -1,0 +1,8 @@
+/* Symbols an executable linking conference-common exports to dynamically
+   loaded code, so GStreamer's dtls plugin binds to our hook (see
+   common/media/dtls_policy.hpp). */
+{
+  SSL_CTX_set_cipher_list;
+  SSL_set_verify;
+  RSA_generate_key_ex;
+};

@@ -1,0 +1,51 @@
+#pragma once
+
+// Runtime client configuration: a config file and command-line options layered
+// over the compiled-in defaults (CONF_CLIENT_* CMake variables).
+//
+// Precedence (lowest to highest): compiled-in -> config file -> command line.
+//
+// Config file: $XDG_CONFIG_HOME/conference/client.conf (default
+// ~/.config/conference/client.conf), or --config FILE. Format:
+//
+//   # comment
+//   server_ip    = 192.168.0.5
+//   port         = 8443
+//   name         = alice
+//   cert         = client.crt        # relative to the config file's directory
+//   key          = ~/.config/conference/client.key
+//   audio_source = echo-cancel-source
+//   audio_sink   = echo-cancel-sink
+//
+// Unknown keys and malformed values are errors (fail closed: a typo must not
+// silently fall back to a default). The server SPKI pin is deliberately NOT
+// configurable here: it stays compiled in, so a writable config file cannot
+// redirect the client to a different server.
+
+#include "config.hpp"
+
+#include <string>
+#include <vector>
+
+namespace conf {
+
+// Default config file path ($XDG_CONFIG_HOME or ~/.config)/conference/client.conf.
+std::string default_client_config_path();
+
+// Apply a config file to `cfg`. A missing file is not an error unless
+// `must_exist` (i.e. it was named explicitly with --config). On error returns
+// false and sets `error` (with file:line).
+bool load_client_config_file(const std::string& path, bool must_exist,
+                             ClientConfig& cfg, std::string& error);
+
+// Human-readable dump of the effective configuration (for --print-config).
+std::string format_client_config(const ClientConfig& cfg);
+
+// Full setup for a client executable: parse `args` (argv[1..]), load the
+// config file, apply command-line overrides. Returns -1 to continue running,
+// or an exit code (0 for --help / --print-config, 2 for errors) with the text
+// to print in `message`.
+int configure_client(const std::vector<std::string>& args, ClientConfig& cfg,
+                     std::string& message);
+
+}  // namespace conf

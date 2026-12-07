@@ -1,0 +1,24 @@
+# Build output
+build/
+build-*/
+
+# Generated secrets and artifacts
+certs/
+*.key
+*.crt
+*.pem
+*.pin
+
+# SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Editor
+.vscode/
+.idea/
+*.swp
+compile_commands.json
