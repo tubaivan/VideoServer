@@ -462,7 +462,15 @@ void ChatClient::run() {
     xmpp_conn_set_flags(impl.conn, XMPP_CONN_FLAG_MANDATORY_TLS);
     xmpp_conn_set_jid(impl.conn, settings_.domain.c_str());  // anonymous
     xmpp_conn_set_certfail_handler(impl.conn, certfail_handler);
+    // TCP keepalive. libstrophe >= 0.12 (its pkg-config defines
+    // LIBXMPP_VERSION_*) has sockopt callbacks; older ones (e.g. 0.11 on
+    // Ubuntu 22.04) only the now-deprecated xmpp_conn_set_keepalive.
+#if defined(LIBXMPP_VERSION_MAJOR) && \
+    (LIBXMPP_VERSION_MAJOR > 0 || LIBXMPP_VERSION_MINOR >= 12)
     xmpp_conn_set_sockopt_callback(impl.conn, xmpp_sockopt_cb_keepalive);
+#else
+    xmpp_conn_set_keepalive(impl.conn, 60, 30);
+#endif
 
     const int rc = xmpp_connect_client(
         impl.conn, settings_.host.empty() ? nullptr : settings_.host.c_str(),
