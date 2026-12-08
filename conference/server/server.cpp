@@ -366,6 +366,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   // disconnect. The peer's appsrc is owned by the pipeline, so it is always
   // removed from the mixer *before* the peer is destroyed.
   std::string current_room;
+  bool muted = false;  // last media.state from this client (kept across joins)
   auto destroy_media = [&]() {
     if (!peer) return;
     if (!current_room.empty()) {
@@ -400,6 +401,8 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     GstElement* appsrc = peer->enable_audio_send();
     auto mixer = get_mixer(room);
     mixer->add_participant(session_id, appsrc);
+    // A client muted before joining (e.g. push-to-talk mode) must stay muted.
+    mixer->set_muted(session_id, muted);
     peer->enable_audio_receive([mixer, session_id, this](GstSample* s) {
       int n = received_buffers_.fetch_add(1, std::memory_order_relaxed) + 1;
       double rms = sample_rms(s);
@@ -494,7 +497,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
       case MessageType::MediaState: {
         // Mute/unmute: excluded from others' mix (mixer), reflected in
         // participant snapshots/updates (room manager).
-        bool muted = false;
+        muted = false;
         if (msg.payload.contains("muted") && msg.payload["muted"].is_boolean()) {
           muted = msg.payload["muted"].get<bool>();
         }

@@ -378,6 +378,9 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
 
   mute_check_ = new QCheckBox("Mute microphone", central);
   vbox->addWidget(mute_check_);
+  ptt_mode_check_ =
+      new QCheckBox("Push-to-talk mode (mic only while holding Space)", central);
+  vbox->addWidget(ptt_mode_check_);
 
   // Level sliders, 0-200 %: microphone (sent, after echo cancellation) and
   // speaker (playback).
@@ -427,6 +430,10 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   connect(join_button_, &QPushButton::clicked, this, &MainWindow::onJoin);
   connect(leave_button_, &QPushButton::clicked, this, &MainWindow::onLeave);
   connect(mute_check_, &QCheckBox::toggled, this, &MainWindow::onMute);
+  connect(ptt_mode_check_, &QCheckBox::toggled, this, [this] { updateMute(); });
+  // A new connection starts unmuted on the server: send the current state.
+  connect(&controller_, &ClientController::connected, this,
+          [this] { updateMute(); });
   connect(talk_button_, &QPushButton::pressed, this, &MainWindow::onTalkPressed);
   connect(talk_button_, &QPushButton::released, this, &MainWindow::onTalkReleased);
 
@@ -535,13 +542,23 @@ void MainWindow::onLeave() {
   participant_list_->clear();
 }
 
-void MainWindow::onMute(bool muted) { controller_.setMuted(muted); }
+void MainWindow::onMute(bool) { updateMute(); }
 
-// Push-to-talk unmutes while held; on release the mute checkbox decides.
-void MainWindow::onTalkPressed() { controller_.setMuted(false); }
+void MainWindow::updateMute() {
+  const bool muted =
+      (mute_check_->isChecked() || ptt_mode_check_->isChecked()) && !talking_;
+  controller_.setMuted(muted);
+}
+
+// Push-to-talk (button or Space) unmutes while held.
+void MainWindow::onTalkPressed() {
+  talking_ = true;
+  updateMute();
+}
 
 void MainWindow::onTalkReleased() {
-  controller_.setMuted(mute_check_->isChecked());
+  talking_ = false;
+  updateMute();
 }
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* event) {
@@ -552,10 +569,8 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event) {
       if (!key->isAutoRepeat()) {
         const bool press = event->type() == QEvent::KeyPress;
         if (press && !talking_) {
-          talking_ = true;
           onTalkPressed();
         } else if (!press && talking_) {
-          talking_ = false;
           onTalkReleased();
         }
       }

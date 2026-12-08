@@ -119,6 +119,8 @@ class MainWindow : public QMainWindow {
   void onMute(bool muted);
   void onTalkPressed();
   void onTalkReleased();
+  // Effective mute = (Mute checked || push-to-talk mode) && not holding PTT.
+  void updateMute();
 
  private:
   void rebuildParticipants(const QVariantList& participants);
@@ -128,6 +130,7 @@ class MainWindow : public QMainWindow {
   QListWidget* room_list_ = nullptr;
   QListWidget* participant_list_ = nullptr;
   QCheckBox* mute_check_ = nullptr;
+  QCheckBox* ptt_mode_check_ = nullptr;
   QLabel* mic_level_label_ = nullptr;
   QLabel* speaker_level_label_ = nullptr;
   QPushButton* connect_button_ = nullptr;
