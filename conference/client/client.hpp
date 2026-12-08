@@ -32,6 +32,7 @@
 #include "media/webrtc_peer.hpp"
 
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -54,8 +55,9 @@ class ConferenceClient {
   // Send a framed message. Thread-safe. Returns false on write failure.
   bool send(const Message& msg);
 
-  // Receive a framed message. Returns false on EOF/close. Throws ProtocolError
-  // on an oversize frame.
+  // Receive a framed message (waits up to 10 s for it). Returns false on
+  // EOF/close/timeout (see last_error()). Throws ProtocolError on an oversize
+  // frame. Thread-safe with respect to send().
   bool receive(Message& out);
 
   // Wait up to `timeout_ms` for incoming data. Returns true when receive() has
@@ -83,6 +85,11 @@ class ConferenceClient {
   // Override the audio capture/playback devices (PulseAudio names) used by the
   // next start_real_audio(). Empty strings mean "system default".
   void set_audio_devices(const std::string& source, const std::string& sink);
+
+  // Microphone send level (linear gain, 1.0 = unchanged). Thread-safe; kept
+  // across re-joins.
+  void set_mic_volume(double gain);
+  void set_speaker_volume(double gain);
 
   // Add a synthetic audio source to the media peer (for bidirectional audio).
   // Must be called after start_media() and before the offer is answered.
@@ -112,7 +119,14 @@ class ConferenceClient {
   SSL* ssl_ = nullptr;
   int fd_ = -1;
 
-  std::mutex write_mutex_;
+  // Serializes every SSL_read/SSL_write on ssl_: OpenSSL forbids concurrent
+  // use of one SSL from several threads (receive thread vs. GUI/GStreamer
+  // senders). receive() waits for data with poll() *before* taking it, so a
+  // quiet connection never blocks senders.
+  std::mutex io_mutex_;
+  std::mutex peer_mutex_;  // guards peer_ replacement vs. set_mic_volume()
+  std::atomic<double> mic_volume_{1.0};
+  std::atomic<double> speaker_volume_{1.0};
   mutable std::mutex error_mutex_;
   std::string last_error_;
   void set_error(std::string why);

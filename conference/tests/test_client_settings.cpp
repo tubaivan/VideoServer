@@ -76,7 +76,9 @@ int main() {
                                   "cert = certs/alice.crt\n"
                                   "key  = ~/.config/conference/alice.key\n"
                                   "audio_source = echo-src\n"
-                                  "audio_sink = echo-sink\n");
+                                  "audio_sink = echo-sink\n"
+                                  "mic_volume = 70\n"
+                                  "speaker_volume = 150\n");
     ClientConfig c = compiled_defaults();
     std::string err;
     CHECK(load_client_config_file(abs_dir + "/full.conf", true, c, err));
@@ -87,7 +89,18 @@ int main() {
     CHECK_EQ(c.client_key_path, "/home/tester/.config/conference/alice.key");
     CHECK_EQ(c.audio_source, "echo-src");
     CHECK_EQ(c.audio_sink, "echo-sink");
+    CHECK_EQ(c.mic_volume, 70);
+    CHECK_EQ(c.speaker_volume, 150);
     CHECK_EQ(c.server_spki_sha256, std::string(64, 'a'));  // untouched
+  }
+
+  // mic_volume out of range is an error.
+  {
+    write_conf("vol.conf", "mic_volume = 250\n");
+    ClientConfig c = compiled_defaults();
+    std::string err;
+    CHECK(!load_client_config_file(abs_dir + "/vol.conf", true, c, err));
+    CHECK(err.find("mic_volume") != std::string::npos);
   }
 
   // Partial file: only the keys present change.

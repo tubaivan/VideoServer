@@ -210,6 +210,10 @@ SslContext make_server_ssl_context(const std::string& cert_path,
   // Mutual TLS: a client certificate is mandatory. Client certificates are
   // self-signed, so chain verification is skipped here (accept_client_cert);
   // identity is the SPKI pin, checked by the server against its database.
+  // No TLS 1.3 session tickets: sessions are never resumed, and a ticket is a
+  // non-application record that would make a client's SSL_read (taken under
+  // its I/O lock once poll() reports data) block waiting for real data.
+  SSL_CTX_set_num_tickets(ctx, 0);
   SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
                      accept_client_cert);
   return SslContext(ctx);

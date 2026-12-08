@@ -26,6 +26,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSlider>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -93,7 +94,10 @@ ClientController::ClientController(conf::ClientConfig cfg, QObject* parent)
     : QObject(parent),
       cfg_(std::move(cfg)),
       client_(std::make_unique<conf::ConferenceClient>(cfg_)),
-      name_(cfg_.client_name) {}
+      name_(cfg_.client_name) {
+  client_->set_mic_volume(cfg_.mic_volume / 100.0);
+  client_->set_speaker_volume(cfg_.speaker_volume / 100.0);
+}
 
 ClientController::~ClientController() {
   running_.store(false);
@@ -138,6 +142,14 @@ void ClientController::refreshRooms() {
 
 void ClientController::setAudioDevice(const QString& source, const QString& sink) {
   client_->set_audio_devices(source.toStdString(), sink.toStdString());
+}
+
+void ClientController::setMicVolume(int percent) {
+  client_->set_mic_volume(percent / 100.0);
+}
+
+void ClientController::setSpeakerVolume(int percent) {
+  client_->set_speaker_volume(percent / 100.0);
 }
 
 void ClientController::setName(const QString& name) {
@@ -362,6 +374,32 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
 
   mute_check_ = new QCheckBox("Mute microphone", central);
   vbox->addWidget(mute_check_);
+
+  // Level sliders, 0-200 %: microphone (sent, after echo cancellation) and
+  // speaker (playback).
+  auto add_level = [&](const QString& title, int initial, QLabel*& label,
+                       void (ClientController::*apply)(int)) {
+    auto* row = new QHBoxLayout();
+    label = new QLabel(central);
+    label->setMinimumWidth(130);
+    auto* slider = new QSlider(Qt::Horizontal, central);
+    slider->setRange(0, 200);
+    slider->setSingleStep(5);
+    slider->setPageStep(10);
+    slider->setValue(initial);
+    QLabel* l = label;
+    auto show = [l, title](int v) { l->setText(QString("%1: %2%").arg(title).arg(v)); };
+    show(slider->value());
+    connect(slider, &QSlider::valueChanged, this, show);
+    connect(slider, &QSlider::valueChanged, &controller_, apply);
+    row->addWidget(label);
+    row->addWidget(slider, 1);
+    vbox->addLayout(row);
+  };
+  add_level("Mic level", controller_.micVolume(), mic_level_label_,
+            &ClientController::setMicVolume);
+  add_level("Speaker level", controller_.speakerVolume(), speaker_level_label_,
+            &ClientController::setSpeakerVolume);
 
   vbox->addWidget(new QLabel("Microphone:", central));
   source_combo_ = new QComboBox(central);

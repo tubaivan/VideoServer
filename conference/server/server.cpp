@@ -32,6 +32,8 @@
 #include <boost/asio/detached.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/asio/this_coro.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -256,7 +258,12 @@ boost::asio::awaitable<void> ConferenceServer::accept_loop() {
     if (ec) break;  // acceptor closed / io stopped
     std::string peer_ip = socket.remote_endpoint().address().to_string();
     log("connection from " + peer_ip);
-    boost::asio::co_spawn(pool_.io(),
+    // One strand per connection: the reader (handle_connection) and the
+    // writer coroutine both use the same SSL object, and OpenSSL forbids
+    // concurrent SSL_read/SSL_write on one SSL from different threads (the
+    // pool has several). Interleaved calls corrupt the SSL error state, so a
+    // busy connection was dropped with a bogus "read failed: timed out".
+    boost::asio::co_spawn(boost::asio::make_strand(pool_.io()),
                           handle_connection(std::move(socket), std::move(peer_ip)),
                           boost::asio::detached);
   }
@@ -338,7 +345,9 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   log("authorized " + peer_ip + " as client " + std::to_string(*client_id));
 
   auto queue = std::make_shared<WriteQueue>(pool_.io());
-  boost::asio::co_spawn(pool_.io(), writer(conn, queue, peer_ip + " client " + std::to_string(*client_id)),
+  // Same strand as this coroutine (see accept_loop): never concurrent SSL use.
+  const auto strand = co_await boost::asio::this_coro::executor;
+  boost::asio::co_spawn(strand, writer(conn, queue, peer_ip + " client " + std::to_string(*client_id)),
                         boost::asio::detached);
 
   auto send = [queue](const Message& m) { queue->push(m.serialize()); };

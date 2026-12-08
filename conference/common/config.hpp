@@ -66,6 +66,13 @@ struct ClientConfig {
   // Point this at the module-echo-cancel sink so the canceller has the playback
   // reference.
   std::string audio_sink;
+
+  // Microphone send level in percent (0-200, 100 = unchanged). Initial
+  // position of the GUI slider.
+  int mic_volume = 100;
+
+  // Speaker playback level in percent (0-200, 100 = unchanged).
+  int speaker_volume = 100;
 };
 
 // Resolve a client credential path: `configured` if non-empty, otherwise

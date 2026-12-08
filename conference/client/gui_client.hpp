@@ -62,6 +62,10 @@ class ClientController : public QObject {
   // Current display name (defaults to the compiled-in CONF_CLIENT_NAME).
   QString displayName() const { return QString::fromStdString(name_); }
 
+  // Initial microphone level in percent (client.conf mic_volume).
+  int micVolume() const { return cfg_.mic_volume; }
+  int speakerVolume() const { return cfg_.speaker_volume; }
+
  public slots:
   void joinRoom(const QString& room);
   void leaveRoom();
@@ -69,6 +73,8 @@ class ClientController : public QObject {
   void refreshRooms();
   void setAudioDevice(const QString& source, const QString& sink);
   void setName(const QString& name);
+  void setMicVolume(int percent);
+  void setSpeakerVolume(int percent);
 
  signals:
   void statusChanged(const QString& status);
@@ -116,6 +122,8 @@ class MainWindow : public QMainWindow {
   QListWidget* room_list_ = nullptr;
   QListWidget* participant_list_ = nullptr;
   QCheckBox* mute_check_ = nullptr;
+  QLabel* mic_level_label_ = nullptr;
+  QLabel* speaker_level_label_ = nullptr;
   QPushButton* connect_button_ = nullptr;
   QPushButton* join_button_ = nullptr;
   QPushButton* leave_button_ = nullptr;

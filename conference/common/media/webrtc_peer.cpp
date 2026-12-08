@@ -176,6 +176,25 @@ void WebRtcPeer::add_mic_source(const std::string& device) {
   rt_.invoke([this, device] { do_add_mic_source(device); });
 }
 
+void WebRtcPeer::set_speaker_volume(double gain) {
+  if (gain < 0.0) gain = 0.0;
+  if (gain > 4.0) gain = 4.0;
+  speaker_volume_.store(gain);
+  rt_.invoke([this, gain] {
+    if (speaker_volume_el_)
+      g_object_set(speaker_volume_el_, "volume", gain, nullptr);
+  });
+}
+
+void WebRtcPeer::set_mic_volume(double gain) {
+  if (gain < 0.0) gain = 0.0;
+  if (gain > 4.0) gain = 4.0;
+  mic_volume_.store(gain);
+  rt_.invoke([this, gain] {
+    if (mic_volume_el_) g_object_set(mic_volume_el_, "volume", gain, nullptr);
+  });
+}
+
 void WebRtcPeer::add_video_source(const std::string& source) {
   rt_.invoke([this, source] { do_add_video_source(source); });
 }
@@ -384,6 +403,19 @@ void WebRtcPeer::do_add_mic_source(const std::string& device) {
     }
   }
 
+  // Send level (GUI slider): after the DSP so its gain control can't undo it.
+  if (GstElement* vol = gst_element_factory_make("volume", nullptr)) {
+    g_object_set(vol, "volume", mic_volume_.load(), nullptr);
+    gst_bin_add(GST_BIN(pipeline_), vol);
+    if (gst_element_link(send_src, vol)) {
+      gst_element_sync_state_with_parent(vol);
+      mic_volume_el_ = vol;
+      send_src = vol;
+    } else {
+      gst_bin_remove(GST_BIN(pipeline_), vol);
+    }
+  }
+
   make_audio_encode_chain(pipeline_, send_src, webrtc_);
   gst_element_sync_state_with_parent(src);
 }
@@ -557,6 +589,19 @@ void WebRtcPeer::do_on_audio_pad(GstPad* pad) {
         gst_object_unref(ssink);
         gst_object_unref(psrc);
         head = echo_probe_;
+      }
+
+      // Playback level (GUI slider): tee -> volume -> [probe ->] sink.
+      if (GstElement* vol = gst_element_factory_make("volume", nullptr)) {
+        g_object_set(vol, "volume", speaker_volume_.load(), nullptr);
+        gst_bin_add(GST_BIN(pipeline_), vol);
+        if (gst_element_link(vol, head)) {
+          gst_element_sync_state_with_parent(vol);
+          speaker_volume_el_ = vol;
+          head = vol;
+        } else {
+          gst_bin_remove(GST_BIN(pipeline_), vol);
+        }
       }
 
       GstPad* tspad = gst_element_request_pad_simple(tee, "src_%u");

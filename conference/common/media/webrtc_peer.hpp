@@ -30,6 +30,7 @@
 
 #include <gst/gst.h>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -71,6 +72,17 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   // empty selects the system default (autoaudiosrc). Point `device` at the
   // module-echo-cancel source for acoustic echo cancellation.
   void add_mic_source(const std::string& device = "");
+
+  // Microphone send level as a linear gain (1.0 = unchanged, 0.5 = -6 dB,
+  // 0 = silent, max 4.0). Applied after echo cancellation / noise
+  // suppression, so the DSP's gain control does not undo it. May be called
+  // before or after add_mic_source(), from any thread.
+  void set_mic_volume(double gain);
+
+  // Speaker playback level as a linear gain (1.0 = unchanged, max 4.0).
+  // Applied before the echo-cancel probe, so the canceller's reference is
+  // what is actually played. Any thread, before or after enable_speaker().
+  void set_speaker_volume(double gain);
 
   // Play received audio to the default speaker. `device` is a PulseAudio sink
   // name; empty selects the system default (autoaudiosink). Point `device` at
@@ -177,6 +189,10 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   bool speaker_enabled_ = false;
   std::string speaker_device_;
   bool echo_cancel_enabled_ = false;
+  std::atomic<double> mic_volume_{1.0};
+  GstElement* mic_volume_el_ = nullptr;  // owned by pipeline_
+  std::atomic<double> speaker_volume_{1.0};
+  GstElement* speaker_volume_el_ = nullptr;  // owned by pipeline_
   std::string echo_probe_name_;
   GstElement* echo_probe_ = nullptr;  // created eagerly (before PAUSED)
 

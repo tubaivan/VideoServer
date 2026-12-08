@@ -37,7 +37,10 @@ ConferenceClient::~ConferenceClient() { close(); }
 void ConferenceClient::connect() {
   // Reset any previous connection/peer (reconnect support).
   close();
-  peer_.reset();
+  {
+    std::lock_guard<std::mutex> lk(peer_mutex_);
+    peer_.reset();
+  }
   offer_received_ = false;
   set_error("");
 
@@ -80,7 +83,7 @@ void ConferenceClient::set_error(std::string why) {
 
 bool ConferenceClient::send(const Message& msg) {
   if (!ssl_) return false;
-  std::lock_guard<std::mutex> lk(write_mutex_);
+  std::lock_guard<std::mutex> lk(io_mutex_);
   if (ssl_write_frame(ssl_, msg.serialize())) return true;
   set_error("write (" + std::string(to_string(msg.type)) +
             "): " + last_ssl_io_error());
@@ -89,14 +92,35 @@ bool ConferenceClient::send(const Message& msg) {
 
 bool ConferenceClient::wait_readable(int timeout_ms) {
   if (!ssl_ || fd_ < 0) return true;  // receive() reports the closed state
-  if (SSL_pending(ssl_) > 0) return true;
+  {
+    std::lock_guard<std::mutex> lk(io_mutex_);
+    if (SSL_pending(ssl_) > 0) return true;
+  }
   pollfd p{fd_, POLLIN, 0};
   return ::poll(&p, 1, timeout_ms) != 0;  // >0 readable/error, <0 EINTR etc.
 }
 
 bool ConferenceClient::receive(Message& out) {
   if (!ssl_) return false;
+  // Wait for data without holding io_mutex_ (senders keep working), then read
+  // the frame under it.
+  {
+    bool pending;
+    {
+      std::lock_guard<std::mutex> lk(io_mutex_);
+      pending = SSL_pending(ssl_) > 0;
+    }
+    if (!pending) {
+      pollfd p{fd_, POLLIN, 0};
+      int r = ::poll(&p, 1, 10000);
+      if (r == 0) {
+        set_error("read: timed out (no data from the server for 10 s)");
+        return false;
+      }
+    }
+  }
   std::string payload;
+  std::lock_guard<std::mutex> lk(io_mutex_);
   if (!ssl_read_frame(ssl_, kMaxFrameSize, payload)) {
     set_error("read: " + last_ssl_io_error());
     return false;
@@ -106,7 +130,11 @@ bool ConferenceClient::receive(Message& out) {
 }
 
 void ConferenceClient::recreate_media() {
-  peer_ = std::make_shared<media::WebRtcPeer>(rt_);
+  {
+    auto fresh = std::make_shared<media::WebRtcPeer>(rt_);
+    std::lock_guard<std::mutex> lk(peer_mutex_);
+    peer_ = std::move(fresh);
+  }
   peer_->set_on_sdp([this](const std::string& type, const std::string& sdp) {
     if (type == "answer") {
       Message m;
@@ -123,8 +151,10 @@ void ConferenceClient::recreate_media() {
   });
 
   if (real_audio_) {
+    peer_->set_speaker_volume(speaker_volume_.load());
     peer_->enable_speaker(cfg_.audio_sink);
     peer_->enable_echo_cancellation();
+    peer_->set_mic_volume(mic_volume_.load());
     peer_->add_mic_source(cfg_.audio_source);
   } else {
     peer_->enable_audio_receive(audio_fn_);
@@ -149,6 +179,18 @@ void ConferenceClient::set_audio_devices(const std::string& source,
   cfg_.audio_sink = sink;
 }
 
+void ConferenceClient::set_mic_volume(double gain) {
+  mic_volume_.store(gain);
+  std::lock_guard<std::mutex> lk(peer_mutex_);
+  if (peer_ && real_audio_) peer_->set_mic_volume(gain);
+}
+
+void ConferenceClient::set_speaker_volume(double gain) {
+  speaker_volume_.store(gain);
+  std::lock_guard<std::mutex> lk(peer_mutex_);
+  if (peer_ && real_audio_) peer_->set_speaker_volume(gain);
+}
+
 void ConferenceClient::start_real_audio() {
   real_audio_ = true;
   if (!peer_) recreate_media();
@@ -163,7 +205,10 @@ bool ConferenceClient::route_media(const Message& msg) {
       // recreate it (a single webrtcbin can't cleanly renegotiate a new DTLS
       // session).
       if (offer_received_) {
-        peer_.reset();
+        {
+          std::lock_guard<std::mutex> lk(peer_mutex_);
+          peer_.reset();
+        }
         recreate_media();
       }
       offer_received_ = true;

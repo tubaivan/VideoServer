@@ -130,6 +130,16 @@ bool load_client_config_file(const std::string& path, bool must_exist,
       cfg.audio_source = value;  // empty = system default
     } else if (key == "audio_sink") {
       cfg.audio_sink = value;
+    } else if (key == "mic_volume") {
+      std::uint64_t v = 0;
+      if (!parse_u64(value, v) || v > 200)
+        return fail("invalid mic_volume (0-200 percent): " + value);
+      cfg.mic_volume = static_cast<int>(v);
+    } else if (key == "speaker_volume") {
+      std::uint64_t v = 0;
+      if (!parse_u64(value, v) || v > 200)
+        return fail("invalid speaker_volume (0-200 percent): " + value);
+      cfg.speaker_volume = static_cast<int>(v);
     } else if (key == "server_pin") {
       return fail("server_pin cannot be set in the config file (it is "
                   "compiled in; rebuild with -DCONF_CLIENT_PIN=...)");
@@ -149,6 +159,8 @@ std::string format_client_config(const ClientConfig& cfg) {
     << "key          = " << cfg.client_key_path << "\n"
     << "audio_source = " << cfg.audio_source << "\n"
     << "audio_sink   = " << cfg.audio_sink << "\n"
+    << "mic_volume   = " << cfg.mic_volume << "\n"
+    << "speaker_volume = " << cfg.speaker_volume << "\n"
     << "# server_pin = " << cfg.server_spki_sha256 << "  (compiled in)\n";
   return o.str();
 }
