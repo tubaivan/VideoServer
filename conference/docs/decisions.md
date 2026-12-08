@@ -598,3 +598,37 @@ Remaining M1 items deferred (not required by the gate): optional per-room ACL
 commands and the server-side config cache/loader (that belongs to M2 when the
 server target is introduced).
 
+## Chat over XMPP (Prosody) — 2026-12-08
+
+Text chat uses an existing XMPP server instead of our own protocol: Prosody
+(Debian package, light, MUC + MAM built in) next to conference-server, and
+libstrophe (C, OpenSSL, no Qt change) in the client.
+
+- **Login: anonymous** (SASL ANONYMOUS), chosen for simplicity. Access control
+  is the listening interfaces (VPN / LAN only); anyone on those networks with
+  an XMPP client that offers ffdhe4096 can chat without a client certificate.
+  Upgrade path if that becomes a problem: a one-time token issued by
+  conference-server after mutual TLS.
+- **TLS**: same policy as the control channel — TLS 1.3 only, `curveslist =
+  ffdhe4096` (LuaSec `curves_list`), RSA-4096 certificate (the conference
+  server's, so clients verify it with the same compiled-in pin). Verified:
+  ffdhe4096 accepted; X25519, ffdhe2048/3072 and TLS 1.2 refused.
+- **Rooms**: one MUC room per conference room (same name), persistent, history
+  50 messages on join, archived with mod_muc_mam for a year. Private messages
+  are MUC private messages between occupants of the same room; with anonymous
+  accounts they are not archived server-side.
+- No federation (s2s disabled), no HTTP.
+- **Client TLS policy without an API**: libstrophe does not expose its
+  SSL_CTX, and OpenSSL's default client groups do not include ffdhe4096, so
+  the handshake with our Prosody fails ("no suitable key share"). The
+  executable interposes `SSL_CTX_set_default_verify_paths` (called by
+  libstrophe on each TLS context it creates; not used by our code, GStreamer,
+  libnice or Qt) and applies `apply_crypto_policy` there — same mechanism as
+  the DTLS hooks. The server certificate is accepted only if its SPKI matches
+  the pin (certfail handler, and again on connect).
+- **Rooms are not locked on creation** (`muc_room_locking = false`; the client
+  also submits the "instant room" form when it creates one): otherwise the
+  first person in a conference room locks everyone else out of its chat.
+- Config is generated (`scripts/gen_prosody_config.sh`), standalone for tests
+  or as a conf.d include for the packaged Prosody (`--system`).
+

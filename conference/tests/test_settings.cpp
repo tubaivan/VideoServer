@@ -131,6 +131,9 @@ int main() {
       CHECK_EQ(s.bind_ip, "");
       CHECK_EQ(s.cert_path, "");
       CHECK_EQ(s.key_path, "");
+      CHECK_EQ(s.xmpp_domain, "");  // chat disabled by default
+      CHECK_EQ(s.xmpp_muc_domain, "");
+      CHECK_EQ(s.xmpp_port, 5222);
       CHECK(s.effective_thread_count() >= 1);
     }
     std::remove(db_path);
@@ -156,8 +159,14 @@ int main() {
       set("io_threads", "6");
       set("cert_path", "/srv/c.crt");
       set("key_path", "/srv/k.key");
+      set("xmpp_domain", "conference.lan");
+      set("xmpp_port", "15222");
 
       ServerSettings s = load_settings(db);
+      CHECK_EQ(s.xmpp_domain, "conference.lan");
+      CHECK_EQ(s.xmpp_muc_domain, "rooms.conference.lan");  // derived
+      CHECK_EQ(s.xmpp_port, 15222);
+      CHECK_EQ(s.xmpp_host, "");
       CHECK_EQ(s.bind_ip, "10.0.0.1");
       CHECK_EQ(s.control_port, 9443);
       CHECK_EQ(s.io_threads, 6u);

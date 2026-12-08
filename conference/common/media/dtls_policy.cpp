@@ -17,6 +17,8 @@
 
 #include "media/dtls_policy.hpp"
 
+#include "tls.hpp"
+
 #include <openssl/bn.h>
 #include <openssl/rsa.h>
 #include <openssl/core_names.h>
@@ -40,6 +42,7 @@ namespace {
 
 using SetCipherListFn = int (*)(SSL_CTX*, const char*);
 using SetVerifyFn = void (*)(SSL*, int, SSL_verify_cb);
+using DefaultVerifyPathsFn = int (*)(SSL_CTX*);
 
 // Verdict for the DTLS handshake being verified on this thread (set by
 // report_peer_verdict from inside GStreamer's verify callback).
@@ -67,6 +70,14 @@ RsaKeygenFn real_rsa_keygen() {
       dlsym(RTLD_NEXT, "RSA_generate_key_ex"));
   return fn;
 }
+
+DefaultVerifyPathsFn real_default_verify_paths() {
+  static auto fn = reinterpret_cast<DefaultVerifyPathsFn>(
+      dlsym(RTLD_NEXT, "SSL_CTX_set_default_verify_paths"));
+  return fn;
+}
+
+std::size_t g_tls_contexts = 0;  // guarded by g_mu
 
 SetVerifyFn real_set_verify() {
   static SetVerifyFn fn =
@@ -320,8 +331,15 @@ void install() {
         "export RSA_generate_key_ex (link with conference-common's dynamic "
         "list)");
   }
+  if (dlsym(RTLD_DEFAULT, "SSL_CTX_set_default_verify_paths") !=
+      reinterpret_cast<void*>(&::SSL_CTX_set_default_verify_paths)) {
+    throw std::runtime_error(
+        "chat TLS policy inactive: the executable does not export "
+        "SSL_CTX_set_default_verify_paths (link with conference-common's "
+        "dynamic list)");
+  }
   if (!real_set_cipher_list() || !real_set_verify() || !real_rsa_keygen() ||
-      verify_cb_index() < 0)
+      !real_default_verify_paths() || verify_cb_index() < 0)
     throw std::runtime_error("DTLS policy: cannot find OpenSSL's "
                              "SSL_CTX_set_cipher_list / SSL_set_verify");
   std::lock_guard<std::mutex> lk(g_mu);
@@ -332,6 +350,11 @@ void install() {
 std::vector<Handshake> handshakes() {
   std::lock_guard<std::mutex> lk(g_mu);
   return g_handshakes;
+}
+
+std::size_t tls_contexts_configured() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  return g_tls_contexts;
 }
 
 std::size_t contexts_configured() {
@@ -377,4 +400,30 @@ extern "C" int RSA_generate_key_ex(RSA* rsa, int bits, BIGNUM* e,
   auto real = real_rsa_keygen();
   if (!real) return 0;
   return real(rsa, bits < kCertBits ? kCertBits : bits, e, cb);
+}
+
+// Interposed OpenSSL entry point: libstrophe (the XMPP chat client) calls this
+// on every TLS client context it creates, and offers no other way to configure
+// it. Apply the control-channel policy there (TLS 1.3, ffdhe4096 only, RSA-PSS,
+// security level 3): without it OpenSSL's default groups don't even include
+// ffdhe4096 and Prosody (configured the same way) refuses the handshake. Our
+// own code, GStreamer, libnice and Qt never call this function; DTLS contexts
+// are left alone regardless.
+extern "C" int SSL_CTX_set_default_verify_paths(SSL_CTX* ctx) {
+  using namespace conf::media::dtls_policy;
+  auto real = real_default_verify_paths();
+  const int r = real ? real(ctx) : 0;
+  if (ctx && !is_dtls(ctx)) {
+    try {
+      conf::apply_crypto_policy(ctx);
+      std::lock_guard<std::mutex> lk(g_mu);
+      ++g_tls_contexts;
+    } catch (...) {
+      // Never unwind into C. Fail closed: no TLS 1.3 suites, no TLS 1.2.
+      SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+      SSL_CTX_set_ciphersuites(ctx, "");
+      return 0;
+    }
+  }
+  return r;
 }

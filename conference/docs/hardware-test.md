@@ -21,8 +21,12 @@ sudo apt install \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-nice gstreamer1.0-pulseaudio gstreamer1.0-tools \
-  qtbase5-dev pulseaudio-utils
+  qtbase5-dev pulseaudio-utils libstrophe-dev
 ```
+
+`libstrophe-dev` is the XMPP library for the chat. On the server also
+`prosody` (section 5a); with it installed the `chat` test runs against a real
+Prosody (otherwise it is skipped).
 
 `pulseaudio-utils` provides `pactl`, which the GUI uses to list microphones and
 speakers (works with PipeWire via `pipewire-pulse`). Without it the device
@@ -118,6 +122,36 @@ server shutting down), how long it was connected and how long since its last
 message. The GUI client logs the same on stderr (run it from a terminal) and
 shows the reason in the status line.
 
+## 5a. Chat server (Prosody, on the server)
+
+```sh
+sudo apt install prosody
+sudo install -o root -g prosody -m 640 certs/server.crt certs/server.key /etc/prosody/certs/
+sudo scripts/gen_prosody_config.sh --system \
+  --out /etc/prosody/conf.d/conference.cfg.lua \
+  --cert /etc/prosody/certs/server.crt --key /etc/prosody/certs/server.key \
+  --data /var/lib/prosody --log /var/log/prosody/conference.log \
+  --interfaces "10.10.0.5,<LAN IP of the server>"
+sudo prosodyctl check config
+sudo systemctl restart prosody
+
+# tell conference-server about it (sent to clients in welcome; restart it)
+$ADMIN "$DB" config set xmpp_domain conference.lan
+# optional: xmpp_muc_domain (default rooms.<domain>), xmpp_port (5222),
+#           xmpp_host (default: the address clients use for conference-server)
+```
+
+- Login is **anonymous**: anyone who can reach port 5222 on those interfaces
+  can chat. Only list the VPN / LAN addresses, never a public one.
+- TLS 1.3 only, ffdhe4096 only, the conference server's RSA certificate — no
+  elliptic curves. Generic XMPP clients with OpenSSL defaults cannot connect
+  (OpenSSL does not offer ffdhe4096 by default); ours does.
+- Check: `openssl s_client -connect 10.10.0.5:5222 -starttls xmpp
+  -xmpphost conference.lan -groups ffdhe4096` must succeed, and the same with
+  `-groups X25519` must fail.
+- Each conference room has a chat room of the same name on
+  `rooms.conference.lan`, persistent, with history (MUC + MAM, kept 1 year).
+
 ## 6. GUI clients (one per participant)
 
 Build the GUI client with the server's pin:
@@ -159,6 +193,25 @@ conference-client-gui --print-config            # show the effective settings
 ```
 
 The server pin cannot be set in the config file; it stays compiled in.
+
+### Chat
+
+When the server has chat configured (section 5a, `xmpp_domain`), the right
+half of the window is the chat. Joining a conference room also enters its
+chat room (recent history is shown); leaving leaves it.
+
+- **Room tab** (`#general`): messages to everyone in the room.
+- **Private**: double-click a name in "In chat" to open an `@name` tab;
+  incoming private messages open one automatically. Tabs with unread
+  messages are marked `*`.
+- Your chat name is `name` from `client.conf` (or the name field; it is
+  applied when you finish editing). If it is taken, you appear as
+  `name (2)`.
+- The client logs chat events on stderr (`chat: connected`, `chat: joined
+  #general as 'alice'`, `chat: in #general: alice, bob`, errors).
+
+Start options: `--connect` (connect at start), `--join ROOM` (connect and join
+ROOM), e.g. `conference-client-gui --join general`.
 
 ## 7. What to check
 

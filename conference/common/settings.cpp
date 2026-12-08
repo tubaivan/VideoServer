@@ -61,6 +61,17 @@ ServerSettings load_settings(SqliteDb& db) {
   s.cert_path = get_config(db, "cert_path", "");
   s.key_path = get_config(db, "key_path", "");
 
+  s.xmpp_domain = get_config(db, "xmpp_domain", "");
+  s.xmpp_muc_domain = get_config(db, "xmpp_muc_domain", "");
+  if (s.xmpp_muc_domain.empty() && !s.xmpp_domain.empty())
+    s.xmpp_muc_domain = "rooms." + s.xmpp_domain;
+  std::uint64_t xport = 0;
+  if (parse_u64(get_config(db, "xmpp_port", "5222"), xport) &&
+      is_valid_port(xport)) {
+    s.xmpp_port = static_cast<std::uint16_t>(xport);
+  }
+  s.xmpp_host = get_config(db, "xmpp_host", "");
+
   return s;
 }
 

@@ -70,6 +70,10 @@ std::string format_network_list(const std::vector<IpNetwork>& nets);
 // lies inside `net`. Invalid addresses are never inside.
 bool ip_in_network(std::string_view ip, const IpNetwork& net);
 
+// DNS host name: labels of letters, digits and '-', separated by '.', no
+// leading/trailing '-' or '.', at most 253 characters. (Not an IP check.)
+bool is_valid_hostname(std::string_view s);
+
 // Valid TCP/UDP port number (1-65535). 0 ("unspecified") is rejected.
 bool is_valid_port(std::uint64_t port);
 

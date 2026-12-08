@@ -36,6 +36,8 @@ const char* kUsage =
     "  --port N           server control port\n"
     "  --config FILE      config file (default: %CONFIG%)\n"
     "  --print-config     print the effective configuration and exit\n"
+    "  --connect          (GUI) connect at start\n"
+    "  --join ROOM        (GUI) connect and join ROOM\n"
     "  -h, --help         show this help\n";
 
 std::string trim(const std::string& s) {
@@ -281,6 +283,16 @@ int configure_client(const std::vector<std::string>& args, ClientConfig& cfg,
         return 2;
       }
       port = p;
+    } else if (opt == "--connect") {
+      cfg.auto_connect = true;
+    } else if (opt == "--join") {
+      std::string v;
+      if (!value(v) || v.empty()) {
+        message = "error: --join needs a room name\n";
+        return 2;
+      }
+      cfg.auto_connect = true;
+      cfg.auto_join = v;
     } else if (opt == "--config") {
       if (!value(config_path) || config_path.empty()) {
         message = "error: --config needs a file\n";

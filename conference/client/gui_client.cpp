@@ -29,7 +29,12 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QDateTime>
 #include <QPushButton>
+#include <QSplitter>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTextBrowser>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
@@ -95,6 +100,10 @@ std::vector<DeviceInfo> enumerate_devices(bool sources) {
 
 }  // namespace
 
+namespace {
+void clog(const std::string& msg);  // timestamped log on stderr (below)
+}  // namespace
+
 ClientController::ClientController(conf::ClientConfig cfg, QObject* parent)
     : QObject(parent),
       cfg_(std::move(cfg)),
@@ -105,6 +114,7 @@ ClientController::ClientController(conf::ClientConfig cfg, QObject* parent)
 }
 
 ClientController::~ClientController() {
+  chat_.stop();  // its callbacks emit our signals
   running_.store(false);
   if (client_) client_->shutdown();
   if (worker_.joinable()) worker_.join();
@@ -123,6 +133,7 @@ void ClientController::joinRoom(const QString& room) {
     m.type = MessageType::RoomJoin;
     m.payload = {{"room", room.toStdString()}};
     client_->send(m);
+    chat_.join_room(room.toStdString());  // the room's chat goes with it
   }
 }
 
@@ -130,6 +141,82 @@ void ClientController::leaveRoom() {
   Message m;
   m.type = MessageType::RoomLeave;
   client_->send(m);
+  chat_.leave_room();
+}
+
+void ClientController::sendChat(const QString& text) {
+  chat_.send_room(text.toStdString());
+}
+
+void ClientController::sendPrivate(const QString& nick, const QString& text) {
+  chat_.send_private(nick.toStdString(), text.toStdString());
+}
+
+void ClientController::applyChatNick() { chat_.set_nick(name_); }
+
+void ClientController::startChat(const Message& welcome) {
+  if (!welcome.payload.contains("chat") ||
+      !welcome.payload["chat"].is_object()) {
+    clog("chat: not configured on this server");
+    emit chatAvailable(false);
+    return;
+  }
+  const auto& c = welcome.payload["chat"];
+  conf::ChatSettings s;
+  s.domain = c.value("domain", "");
+  s.muc = c.value("muc", "");
+  s.port = static_cast<std::uint16_t>(c.value("port", 5222));
+  s.host = c.value("host", "");
+  if (s.host.empty()) s.host = cfg_.server_vpn_ip;  // same server
+  s.pin = cfg_.server_spki_sha256;  // Prosody uses the server's certificate
+  s.nick = name_;
+  if (s.domain.empty() || s.muc.empty()) {
+    emit chatAvailable(false);
+    return;
+  }
+  emit chatAvailable(true);
+  clog("chat: " + s.domain + " at " + s.host + ":" + std::to_string(s.port));
+
+  conf::ChatClient::Callbacks cb;
+  cb.on_state = [this](bool connected, const std::string& detail) {
+    clog(std::string("chat: ") + (connected ? "connected" : "disconnected: ") +
+         (connected ? "" : detail));
+    emit chatState(connected, QString::fromStdString(detail));
+  };
+  cb.on_joined = [this](const std::string& room, const std::string& nick) {
+    clog("chat: joined #" + room + " as '" + nick + "'");
+    emit chatJoined(QString::fromStdString(room), QString::fromStdString(nick));
+  };
+  cb.on_left = [this](const std::string& room) {
+    emit chatLeft(QString::fromStdString(room));
+  };
+  cb.on_occupants = [this](const std::string& room,
+                           const std::vector<std::string>& nicks) {
+    std::string all;
+    for (const auto& n : nicks) all += (all.empty() ? "" : ", ") + n;
+    clog("chat: in #" + room + ": " + all);
+    QStringList l;
+    for (const auto& n : nicks) l << QString::fromStdString(n);
+    emit chatOccupants(QString::fromStdString(room), l);
+  };
+  cb.on_message = [this](const conf::ChatMessage& m) {
+    QVariantMap v;
+    v["room"] = QString::fromStdString(m.room);
+    v["from"] = QString::fromStdString(m.from);
+    v["to"] = QString::fromStdString(m.to);
+    v["body"] = QString::fromStdString(m.body);
+    v["stamp"] = QString::fromStdString(m.stamp);
+    v["private"] = m.is_private;
+    v["outgoing"] = m.outgoing;
+    v["history"] = m.history;
+    v["self"] = m.self;
+    emit chatMessage(v);
+  };
+  cb.on_error = [this](const std::string& e) {
+    clog("chat error: " + e);
+    emit chatError(QString::fromStdString(e));
+  };
+  chat_.start(std::move(s), std::move(cb));
 }
 
 void ClientController::setMuted(bool muted) {
@@ -264,6 +351,7 @@ void ClientController::run() {
   clog("disconnected: " + reason + "; connected " +
        std::to_string(secs_since(connected_at)) + " s, last message from "
        "server " + std::to_string(secs_since(last_rx)) + " s ago");
+  chat_.stop();  // restarted by the next welcome
   running_.store(false);  // allow a later reconnect
   emit disconnected(QString::fromStdString(reason));
 }
@@ -275,6 +363,7 @@ void ClientController::handle(const Message& msg) {
         emit statusChanged(QString("Connected as %1")
                                .arg(QString::fromStdString(msg.payload["name"].get<std::string>())));
       }
+      startChat(msg);
       break;
     case MessageType::RoomList: {
       QStringList rooms;
@@ -438,11 +527,23 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   qApp->installEventFilter(this);
   vbox->addWidget(talk_button_);
 
-  setCentralWidget(central);
+  auto_join_ = controller_.autoJoin();
+  if (controller_.autoConnect())
+    QMetaObject::invokeMethod(this, "onConnect", Qt::QueuedConnection);
+
+  // Conference controls on the left, chat on the right.
+  auto* split = new QSplitter(Qt::Horizontal, this);
+  split->addWidget(central);
+  split->addWidget(buildChatPanel(split));
+  split->setStretchFactor(0, 0);
+  split->setStretchFactor(1, 1);
+  setCentralWidget(split);
   setWindowTitle("Conference");
 
   connect(connect_button_, &QPushButton::clicked, this, &MainWindow::onConnect);
   connect(name_edit, &QLineEdit::textChanged, &controller_, &ClientController::setName);
+  connect(name_edit, &QLineEdit::editingFinished, &controller_,
+          &ClientController::applyChatNick);
   connect(join_button_, &QPushButton::clicked, this, &MainWindow::onJoin);
   connect(leave_button_, &QPushButton::clicked, this, &MainWindow::onLeave);
   connect(mute_check_, &QCheckBox::toggled, this, &MainWindow::onMute);
@@ -504,6 +605,16 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
           [this](const QStringList& rooms) {
             room_list_->clear();
             room_list_->addItems(rooms);
+            if (!auto_join_.isEmpty()) {
+              const auto found = room_list_->findItems(auto_join_, Qt::MatchExactly);
+              if (!found.isEmpty()) {
+                room_list_->setCurrentItem(found.first());
+                onJoin();
+              } else {
+                status_label_->setText("No room named " + auto_join_);
+              }
+              auto_join_.clear();
+            }
           });
   connect(&controller_, &ClientController::participantSnapshot, this,
           [this](const QString&, const QVariantList& list) { rebuildParticipants(list); });
@@ -622,6 +733,174 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event) {
     }
   }
   return QMainWindow::eventFilter(obj, event);
+}
+
+// --- chat panel ---------------------------------------------------------------
+
+QWidget* MainWindow::buildChatPanel(QWidget* parent) {
+  auto* panel = new QWidget(parent);
+  auto* v = new QVBoxLayout(panel);
+  chat_status_ = new QLabel("Chat: not connected", panel);
+  v->addWidget(chat_status_);
+
+  auto* row = new QHBoxLayout();
+  chat_tabs_ = new QTabWidget(panel);
+  room_view_ = new QTextBrowser(chat_tabs_);
+  room_view_->setOpenExternalLinks(false);
+  chat_tabs_->addTab(room_view_, "Room");
+  row->addWidget(chat_tabs_, 1);
+
+  auto* people = new QVBoxLayout();
+  people->addWidget(new QLabel("In chat (double-click\nfor private):", panel));
+  chat_people_ = new QListWidget(panel);
+  chat_people_->setMaximumWidth(170);
+  people->addWidget(chat_people_);
+  row->addLayout(people);
+  v->addLayout(row, 1);
+
+  auto* input_row = new QHBoxLayout();
+  chat_input_ = new QLineEdit(panel);
+  chat_input_->setPlaceholderText("Write a message, Enter to send");
+  chat_input_->setEnabled(false);
+  auto* send = new QPushButton("Send", panel);
+  input_row->addWidget(chat_input_, 1);
+  input_row->addWidget(send);
+  v->addLayout(input_row);
+
+  connect(chat_input_, &QLineEdit::returnPressed, this, &MainWindow::sendChatInput);
+  connect(send, &QPushButton::clicked, this, &MainWindow::sendChatInput);
+  connect(chat_people_, &QListWidget::itemDoubleClicked, this,
+          [this](QListWidgetItem* item) {
+            const QString nick = item->text();
+            if (nick != chat_nick_) privateView(nick, true);
+          });
+  connect(chat_tabs_, &QTabWidget::currentChanged, this, [this](int i) {
+    // Clear the unread marker of the tab being looked at.
+    QString t = chat_tabs_->tabText(i);
+    if (t.startsWith("* ")) chat_tabs_->setTabText(i, t.mid(2));
+    chat_input_->setFocus();
+  });
+  chat_tabs_->setTabsClosable(true);
+  connect(chat_tabs_, &QTabWidget::tabCloseRequested, this, [this](int i) {
+    QWidget* w = chat_tabs_->widget(i);
+    if (w == room_view_) return;  // the room tab stays
+    for (auto it = private_views_.begin(); it != private_views_.end(); ++it) {
+      if (it.value() == w) {
+        private_views_.erase(it);
+        break;
+      }
+    }
+    chat_tabs_->removeTab(i);
+    w->deleteLater();
+  });
+  // The room tab has no close button.
+  chat_tabs_->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
+
+  // Controller events.
+  connect(&controller_, &ClientController::chatAvailable, this, [this](bool ok) {
+    chat_status_->setText(ok ? "Chat: connecting..."
+                             : "Chat: not available on this server");
+  });
+  connect(&controller_, &ClientController::chatState, this,
+          [this](bool connected, const QString& detail) {
+            chat_status_->setText(connected ? "Chat: connected (join a room)"
+                                            : "Chat: disconnected (" + detail + ")");
+            if (!connected) {
+              chat_input_->setEnabled(false);
+              chat_people_->clear();
+            }
+          });
+  connect(&controller_, &ClientController::chatJoined, this,
+          [this](const QString& room, const QString& nick) {
+            chat_nick_ = nick;
+            chat_status_->setText("Chat: #" + room + " as " + nick);
+            chat_tabs_->setTabText(chat_tabs_->indexOf(room_view_), "#" + room);
+            room_view_->clear();  // history follows
+            chat_input_->setEnabled(true);
+          });
+  connect(&controller_, &ClientController::chatLeft, this,
+          [this](const QString&) {
+            chat_status_->setText("Chat: connected (join a room)");
+            chat_tabs_->setTabText(chat_tabs_->indexOf(room_view_), "Room");
+            chat_people_->clear();
+            chat_input_->setEnabled(false);
+          });
+  connect(&controller_, &ClientController::chatOccupants, this,
+          [this](const QString&, const QStringList& nicks) {
+            chat_people_->clear();
+            chat_people_->addItems(nicks);
+          });
+  connect(&controller_, &ClientController::chatMessage, this,
+          [this](const QVariantMap& m) {
+            QTextBrowser* view = room_view_;
+            if (m.value("private").toBool()) {
+              const QString peer = m.value("outgoing").toBool()
+                                       ? m.value("to").toString()
+                                       : m.value("from").toString();
+              view = privateView(peer, false);
+            }
+            appendChat(view, m);
+            markUnread(view);
+          });
+  connect(&controller_, &ClientController::chatError, this,
+          [this](const QString& e) {
+            room_view_->append("<i style='color:#b00'>" + e.toHtmlEscaped() +
+                               "</i>");
+          });
+  return panel;
+}
+
+QTextBrowser* MainWindow::privateView(const QString& nick, bool focus) {
+  QTextBrowser* view = private_views_.value(nick, nullptr);
+  if (!view) {
+    view = new QTextBrowser(chat_tabs_);
+    private_views_.insert(nick, view);
+    chat_tabs_->addTab(view, "@" + nick);
+  }
+  if (focus) chat_tabs_->setCurrentWidget(view);
+  return view;
+}
+
+void MainWindow::appendChat(QTextBrowser* view, const QVariantMap& m) {
+  QDateTime when = QDateTime::currentDateTime();
+  const QString stamp = m.value("stamp").toString();
+  if (!stamp.isEmpty()) {
+    QDateTime t = QDateTime::fromString(stamp, Qt::ISODate);
+    if (t.isValid()) when = t.toLocalTime();
+  }
+  const bool history = m.value("history").toBool();
+  const bool mine = m.value("self").toBool() || m.value("outgoing").toBool();
+  QString who = m.value("from").toString().toHtmlEscaped();
+  if (mine) who = "<b>" + who + "</b>";
+  QString body = m.value("body").toString().toHtmlEscaped();
+  body.replace("\n", "<br>");
+  const QString color = history ? "#888" : (mine ? "#225" : "#000");
+  view->append(QString("<span style='color:%1'>[%2] %3: %4</span>")
+                   .arg(color, when.toString("HH:mm"), who, body));
+}
+
+void MainWindow::markUnread(QWidget* tab) {
+  const int i = chat_tabs_->indexOf(tab);
+  if (i < 0 || i == chat_tabs_->currentIndex()) return;
+  const QString t = chat_tabs_->tabText(i);
+  if (!t.startsWith("* ")) chat_tabs_->setTabText(i, "* " + t);
+}
+
+void MainWindow::sendChatInput() {
+  const QString text = chat_input_->text().trimmed();
+  if (text.isEmpty()) return;
+  QWidget* cur = chat_tabs_->currentWidget();
+  if (cur == room_view_) {
+    controller_.sendChat(text);
+  } else {
+    for (auto it = private_views_.begin(); it != private_views_.end(); ++it) {
+      if (it.value() == cur) {
+        controller_.sendPrivate(it.key(), text);
+        break;
+      }
+    }
+  }
+  chat_input_->clear();
 }
 
 void MainWindow::rebuildParticipants(const QVariantList& participants) {

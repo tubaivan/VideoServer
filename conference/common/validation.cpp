@@ -236,6 +236,26 @@ bool parse_u64(std::string_view s, std::uint64_t& out) {
   return true;
 }
 
+bool is_valid_hostname(std::string_view s) {
+  if (s.empty() || s.size() > 253) return false;
+  std::size_t label = 0;
+  char prev = '.';
+  for (char c : s) {
+    if (c == '.') {
+      if (label == 0 || prev == '-') return false;
+      label = 0;
+    } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '-') {
+      if (label == 0 && c == '-') return false;
+      if (++label > 63) return false;
+    } else {
+      return false;
+    }
+    prev = c;
+  }
+  return label > 0 && prev != '-';
+}
+
 bool validate_server_config(std::string_view key, std::string_view value,
                             std::string& error) {
   auto reject = [&](std::string_view msg) {
@@ -257,6 +277,19 @@ bool validate_server_config(std::string_view key, std::string_view value,
     std::uint64_t n = 0;
     if (!parse_u64(value, n) || n > 4096)
       return reject("io_threads must be an integer in 0-4096 (0 = auto)");
+  } else if (key == "xmpp_domain" || key == "xmpp_muc_domain") {
+    // Empty xmpp_domain disables chat; empty xmpp_muc_domain = rooms.<domain>.
+    if (!value.empty() && !is_valid_hostname(value))
+      return reject(std::string(key) + " must be a domain name (e.g. "
+                    "conference.lan), or empty");
+  } else if (key == "xmpp_port") {
+    std::uint64_t port = 0;
+    if (!parse_u64(value, port) || !is_valid_port(port))
+      return reject("xmpp_port must be an integer in 1-65535");
+  } else if (key == "xmpp_host") {
+    // Empty = clients use the address they reached conference-server on.
+    if (!value.empty() && !is_valid_ip(value) && !is_valid_hostname(value))
+      return reject("xmpp_host must be an IP address or host name, or empty");
   } else if (key == "cert_path" || key == "key_path") {
     if (value.empty()) {
       error = std::string(key) + " must not be empty";

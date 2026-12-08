@@ -41,6 +41,13 @@ struct ServerSettings {
   std::string cert_path;         // empty = unset
   std::string key_path;          // empty = unset
 
+  // Chat (XMPP, Prosody). Empty xmpp_domain = chat disabled. Sent to clients
+  // in welcome.chat so they need no chat configuration of their own.
+  std::string xmpp_domain;       // e.g. "conference.lan"
+  std::string xmpp_muc_domain;   // e.g. "rooms.conference.lan"
+  std::uint16_t xmpp_port = 5222;
+  std::string xmpp_host;         // empty = same address as conference-server
+
   // Effective I/O worker thread count (io_threads, or auto when 0).
   std::size_t effective_thread_count() const {
     return resolve_thread_count(io_threads);

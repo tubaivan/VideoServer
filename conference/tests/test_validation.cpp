@@ -103,6 +103,24 @@ int main() {
   CHECK(validate_server_config("io_threads", "8", err));
   CHECK(validate_server_config("io_threads", "4096", err));
   CHECK(!validate_server_config("io_threads", "4097", err));
+  // chat (XMPP)
+  CHECK(validate_server_config("xmpp_domain", "conference.lan", err));
+  CHECK(validate_server_config("xmpp_domain", "", err));  // = chat disabled
+  CHECK(!validate_server_config("xmpp_domain", "bad domain", err));
+  CHECK(!validate_server_config("xmpp_domain", "-x.lan", err));
+  CHECK(!validate_server_config("xmpp_domain", "x..lan", err));
+  CHECK(validate_server_config("xmpp_muc_domain", "rooms.conference.lan", err));
+  CHECK(validate_server_config("xmpp_port", "5222", err));
+  CHECK(!validate_server_config("xmpp_port", "0", err));
+  CHECK(validate_server_config("xmpp_host", "10.10.0.5", err));
+  CHECK(validate_server_config("xmpp_host", "chat.lan", err));
+  CHECK(validate_server_config("xmpp_host", "", err));
+  CHECK(!validate_server_config("xmpp_host", "a b", err));
+  CHECK(conf::is_valid_hostname("conference.lan"));
+  CHECK(conf::is_valid_hostname("a-b.c1"));
+  CHECK(!conf::is_valid_hostname("a-.b"));
+  CHECK(!conf::is_valid_hostname("a.b."));
+  CHECK(!conf::is_valid_hostname(""));
   CHECK(!validate_server_config("io_threads", "abc", err));
   CHECK(!validate_server_config("io_threads", "", err));
   CHECK(validate_server_config("cert_path", "/etc/conf/server.crt", err));

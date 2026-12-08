@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
 
   conf_gui::ClientController controller(cfg);
   conf_gui::MainWindow window(controller);
-  window.resize(420, 520);
+  window.resize(980, 600);
   window.show();
 
   // Enumerate audio devices for the mic/speaker selectors (populates the UI via

@@ -77,6 +77,11 @@ struct ClientConfig {
   // The client.conf in effect (set by configure_client; where the GUI's
   // "Save" writes levels and devices). May not exist yet.
   std::string config_file;
+
+  // GUI: connect at start (--connect) and join this room once the room list
+  // arrives (--join ROOM, implies --connect).
+  bool auto_connect = false;
+  std::string auto_join;
 };
 
 // Resolve a client credential path: `configured` if non-empty, otherwise

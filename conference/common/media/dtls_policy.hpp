@@ -63,6 +63,11 @@ inline constexpr int kMinCertBits = 3072;
 // misconfiguration) — media would otherwise silently use X25519. Idempotent.
 void install();
 
+// Number of TLS (stream) client contexts that got the control-channel policy
+// through the SSL_CTX_set_default_verify_paths hook (libstrophe's chat
+// connections: it offers no way to configure its SSL_CTX).
+std::size_t tls_contexts_configured();
+
 // --- Peer certificate verification -----------------------------------------
 //
 // webrtcbin does NOT check the peer's DTLS certificate against the SDP

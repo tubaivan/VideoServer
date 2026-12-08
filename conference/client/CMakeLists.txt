@@ -15,8 +15,10 @@
 # You should have received a copy of the GNU General Public License along with
 # VideoServer. If not, see <https://www.gnu.org/licenses/>.
 
-add_library(conference-client-lib STATIC client.cpp client_settings.cpp)
-target_link_libraries(conference-client-lib PUBLIC conference-common)
+add_library(conference-client-lib STATIC client.cpp client_settings.cpp
+  chat_client.cpp)
+target_link_libraries(conference-client-lib PUBLIC conference-common
+  PkgConfig::STROPHE)
 target_include_directories(conference-client-lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(conference-client main.cpp)

@@ -52,6 +52,21 @@ Defined in `common/protocol.hpp` (`MessageType` / `to_string` / `from_string`):
 `media.ice`, `media.state`, `screen.request`, `screen.grant`,
 `screen.release`, `ping`, `pong`, `error`.
 
+### `welcome`
+
+```json
+{ "name": "alice", "server": "0.5.0-M4",
+  "chat": { "domain": "conference.lan", "muc": "rooms.conference.lan",
+            "port": 5222, "host": "" } }
+```
+
+`chat` is present only when the server has `xmpp_domain` configured. The
+client logs in anonymously to `domain` on `host:port` (`host` empty = the
+address it used for this control connection), verifies the XMPP server's
+certificate with the same SPKI pin as the control channel, and joins
+`<room>@<muc>` (nick = its display name) when it joins conference room
+`<room>`.
+
 ## Trust
 
 The framing and envelope are transport-neutral; authorization and integrity come

@@ -474,6 +474,14 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
         w.type = MessageType::Welcome;
         w.session_id = session_id;
         w.payload = {{"name", client_name}, {"server", build_version()}};
+        // Chat (XMPP): where to connect; the client verifies the chat
+        // server's certificate with the same pin as ours.
+        if (!settings_.xmpp_domain.empty()) {
+          w.payload["chat"] = {{"domain", settings_.xmpp_domain},
+                               {"muc", settings_.xmpp_muc_domain},
+                               {"port", settings_.xmpp_port},
+                               {"host", settings_.xmpp_host}};
+        }
         send(w);
         break;
       }

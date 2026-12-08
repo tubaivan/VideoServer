@@ -22,11 +22,13 @@
 // receive loop on a worker thread and forwards control events to the UI thread
 // via queued signal/slot connections (the Qt UI runs on the main thread only).
 
+#include "chat_client.hpp"
 #include "client.hpp"
 #include "config.hpp"
 #include "message.hpp"
 
 #include <QMainWindow>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -38,6 +40,9 @@
 #include <thread>
 
 class QLabel;
+class QLineEdit;
+class QTabWidget;
+class QTextBrowser;
 class QListWidget;
 class QPushButton;
 class QCheckBox;
@@ -70,6 +75,8 @@ class ClientController : public QObject {
   QString audioSource() const { return QString::fromStdString(cfg_.audio_source); }
   QString audioSink() const { return QString::fromStdString(cfg_.audio_sink); }
   QString configFile() const { return QString::fromStdString(cfg_.config_file); }
+  bool autoConnect() const { return cfg_.auto_connect; }
+  QString autoJoin() const { return QString::fromStdString(cfg_.auto_join); }
 
  public slots:
   void joinRoom(const QString& room);
@@ -79,6 +86,11 @@ class ClientController : public QObject {
   void setAudioDevice(const QString& source, const QString& sink);
   void setName(const QString& name);
   void setMicVolume(int percent);
+  // Chat (XMPP): room message / private message to a chat nick in the room.
+  void sendChat(const QString& text);
+  void sendPrivate(const QString& nick, const QString& text);
+  // Apply the current name as the chat nick (call when editing is finished).
+  void applyChatNick();
   void setSpeakerVolume(int percent);
 
  signals:
@@ -93,9 +105,20 @@ class ClientController : public QObject {
   void errorReceived(const QString& reason);
   void devicesEnumerated(const QVariantList& sources, const QVariantList& sinks);
 
+  // Chat. available=false: the server has no chat configured.
+  void chatAvailable(bool available);
+  void chatState(bool connected, const QString& detail);
+  void chatJoined(const QString& room, const QString& nick);
+  void chatLeft(const QString& room);
+  void chatOccupants(const QString& room, const QStringList& nicks);
+  // Keys: room, from, to, body, stamp, private, outgoing, history, self.
+  void chatMessage(const QVariantMap& message);
+  void chatError(const QString& error);
+
  private:
   void run();  // worker thread: connect, hello, media, then the receive loop
   void handle(const conf::Message& msg);
+  void startChat(const conf::Message& welcome);
 
   conf::ClientConfig cfg_;
   std::unique_ptr<conf::ConferenceClient> client_;
@@ -103,6 +126,7 @@ class ClientController : public QObject {
   std::atomic<bool> running_{false};
   std::string name_;
   std::atomic<int> last_muted_{-1};  // last sent mute state (-1 = none yet)
+  conf::ChatClient chat_;
 };
 
 // The main window: connection status, room selector, participant list, mute.
@@ -129,6 +153,13 @@ class MainWindow : public QMainWindow {
   // Write levels + selected devices to client.conf.
   void saveLevels();
 
+  // Chat panel.
+  QWidget* buildChatPanel(QWidget* parent);
+  QTextBrowser* privateView(const QString& nick, bool focus);
+  void appendChat(QTextBrowser* view, const QVariantMap& m);
+  void sendChatInput();
+  void markUnread(QWidget* tab);
+
  private:
   void rebuildParticipants(const QVariantList& participants);
 
@@ -150,6 +181,15 @@ class MainWindow : public QMainWindow {
   QComboBox* sink_combo_ = nullptr;
 
   QString current_room_;
+
+  QLabel* chat_status_ = nullptr;
+  QTabWidget* chat_tabs_ = nullptr;
+  QTextBrowser* room_view_ = nullptr;
+  QListWidget* chat_people_ = nullptr;
+  QLineEdit* chat_input_ = nullptr;
+  QMap<QString, QTextBrowser*> private_views_;  // by nick
+  QString chat_nick_;
+  QString auto_join_;  // --join: room to enter when the list arrives
   bool talking_ = false;
   QVariantList participants_;
 };

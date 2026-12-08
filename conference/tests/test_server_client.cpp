@@ -237,6 +237,7 @@ int main() {
     CHECK(c.receive(welcome));
     CHECK_EQ(static_cast<int>(welcome.type), static_cast<int>(MessageType::Welcome));
     CHECK(!welcome.session_id.empty());
+    CHECK(!welcome.payload.contains("chat"));  // chat not configured
 
     Message ping;
     ping.type = MessageType::Ping;
@@ -372,6 +373,34 @@ int main() {
     CHECK(c.receive(welcome));
     CHECK_EQ(static_cast<int>(welcome.type), static_cast<int>(MessageType::Welcome));
     c.close();
+  }
+
+  // --- Chat configured: welcome.chat tells the client where the XMPP server is
+  {
+    ServerSettings sc = s;
+    sc.xmpp_domain = "conference.lan";
+    sc.xmpp_muc_domain = "rooms.conference.lan";
+    sc.xmpp_port = 15222;
+    ConferenceServer chat_server(sc, db_path);
+    chat_server.start();
+    ConferenceClient c(make_cfg("", chat_server.port(), pin, "alice"));
+    CHECK_NOTHROW(c.connect());
+    Message hello;
+    hello.type = MessageType::Hello;
+    hello.payload = {{"name", "alice"}};
+    CHECK(c.send(hello));
+    Message welcome;
+    CHECK(c.receive(welcome));
+    CHECK(welcome.payload.contains("chat"));
+    if (welcome.payload.contains("chat")) {
+      const auto& chat = welcome.payload["chat"];
+      CHECK_EQ(chat.value("domain", ""), "conference.lan");
+      CHECK_EQ(chat.value("muc", ""), "rooms.conference.lan");
+      CHECK_EQ(chat.value("port", 0), 15222);
+      CHECK_EQ(chat.value("host", "x"), "");
+    }
+    c.close();
+    chat_server.stop();
   }
 
   server.stop();

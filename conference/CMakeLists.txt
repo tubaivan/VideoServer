@@ -75,6 +75,9 @@ pkg_check_modules(GST_VIDEO IMPORTED_TARGET gstreamer-video-1.0)
 pkg_check_modules(GST_WEBRTC IMPORTED_TARGET gstreamer-webrtc-1.0)
 pkg_check_modules(GST_SDP IMPORTED_TARGET gstreamer-sdp-1.0)
 
+# XMPP chat client (Prosody server): libstrophe (C, OpenSSL).
+pkg_check_modules(STROPHE REQUIRED IMPORTED_TARGET libstrophe)
+
 if(NOT GST_WEBRTC_FOUND)
   message(WARNING "gstreamer-webrtc-1.0 not found; media targets will be skipped")
 endif()
