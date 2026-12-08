@@ -2,152 +2,152 @@
 
 > **READ THIS FIRST on restart.** Specs in parent dir `/mnt/Main/VideoServer/`:
 > `architecture.md`, `technology.md`, `implementation_plan.md`. Decision log +
-> gotchas: `docs/decisions.md`. Code root: `/mnt/Main/VideoServer/conference/`.
+> gotchas: `docs/decisions.md`. **Server install / config / operation:
+> `docs/server-setup.md`.** Hardware test steps: `docs/hardware-test.md`. Wire
+> format: `docs/protocol.md`.
+>
+> Paths: dev machine `~/VideoServer/conference/` (build dir `build-dev`,
+> local GUI build `build-client`); server 10.10.0.5 `/mnt/Main/VideoServer/conference/`
+> (build dir `build`). Repo: https://github.com/tubaivan/VideoServer
+> (GPL-3.0-or-later). Tags: `V0.1` (security + audio milestone), `V0.2` (chat).
 
 ## Build & test
 
 ```sh
-cd /mnt/Main/VideoServer/conference
-cmake -B build -G Ninja && cmake --build build
-ctest --test-dir build --output-on-failure   # 24 suites (test_sfu fails on GStreamer 1.26, see decisions.md)
+cd ~/VideoServer/conference
+cmake -B build-dev -G Ninja -DCONF_CLIENT_PIN=$(cat certs/server.pin) && cmake --build build-dev
+ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 25 suites pass
 ```
+
+- `test_sfu` fails on GStreamer 1.26 (pre-existing, pure GStreamer; excluded).
+- `chat` needs a `prosody` binary (starts its own instance); skipped (exit 77)
+  without one.
+- The client needs `CONF_CLIENT_PIN` (server SPKI pin) at configure time, or it
+  refuses to start.
 
 ## Status
 
 | Milestone | State |
 |---|---|
 | M0 env / M1 SQLite+admin / M2 TLS+signaling / M3 WebRTC audio | DONE + tested |
-| **M4 rooms + multi-party audio** | **DONE**: room membership, per-room mix-minus, mute, cross-room isolation, stale-participant cleanup — all tested |
-| **M5 Qt5 client + audio quality** | **DONE (verified on hardware)**: Qt5 Widgets GUI (rooms, participants, name, device selection, mute, push-to-talk, speaking indicator), real mic/speaker, `webrtcdsp` echo cancellation, leave/rejoin/reconnect |
-| **M6 screen sharing** | **in progress**: VP8 video path + **SFU relay spiked & feasible** (`test_video`, `test_sfu`) + **presenter lease** (`screen.request`/`grant`/`release`, one per room, auto-release on leave/disconnect — `test_presenter`); server SFU wiring next |
-| M6 screen / M7 camera / M8 reliability / M9 deploy | not started |
-| **Security update (2026-12-07)** | **DONE (tested in-process; not yet deployed to 10.10.0.5)**: no-EC TLS policy (ffdhe4096 + RSA-PSS, RSA ≥ 3072), mutual TLS with per-client certificates, per-client CIDR networks (schema v2 + `migrate`), client binds any address, `client.conf` + `--server-ip`. Media-plane DTLS: DHE ffdhe4096, RSA-4096 certificates, peer certificate checked against the SDP fingerprint (webrtcbin does not) — OpenSSL hooks in `common/media/dtls_policy`, `test_dtls_policy`; stays on OpenSSL |
+| **M4 rooms + multi-party audio** | **DONE**: membership, per-room mix-minus, mute, isolation, stale cleanup |
+| **M5 Qt5 client + audio quality** | **DONE (on hardware)**: GUI, real mic/speaker, `webrtcdsp` AEC, leave/rejoin/reconnect |
+| **Security (2026-12-07)** | **DONE, deployed**: no elliptic curves anywhere (control TLS 1.3 ffdhe4096 + RSA-PSS, RSA ≥ 3072; DTLS DHE-RSA ffdhe4096 + RSA-4096 certs + SDP fingerprint check), mutual TLS with client certificates, per-client network lists |
+| **Stability + audio UX (2026-12-08)** | **DONE, deployed**: keepalive, strand per connection (no concurrent SSL), disconnect reasons in logs, mixer timestamp fix, mic/speaker sliders, push-to-talk mode, mute kept across joins, echo self-test rooms, saved levels/devices |
+| **Chat (2026-12-08)** | **DONE, deployed (`V0.2`)**: XMPP via Prosody + libstrophe, room chat, private messages, history |
+| M6 screen sharing | in progress: VP8 path + SFU spike (`test_video`, `test_sfu`) + presenter lease (`test_presenter`); server SFU wiring next |
+| M7 camera / M8 reliability / M9 deploy packaging | not started |
 
-Version `0.5.0-M4`. Loopback `127.0.0.1` = placeholder "VPN".
+Server version string still `0.5.0-M4` (`common/version.cpp`) — bump when
+convenient.
 
-**Measured media scaling** (`tests/measure_media`): CPU is **O(N)** — ~0.085
-cores/participant in-process (~0.04 server-side); threads O(N) ~10/participant
-server-side (GStreamer-inherent). **No SFU needed at target scale.**
+**Deployed on 10.10.0.5** (Ubuntu 22.04: Qt 5.15.3, GStreamer 1.20, Prosody
+0.11/0.12 on Lua 5.2, libstrophe < 0.12): conference-server + Prosody (system
+service, `conf.d/conference.cfg.lua`, listening on 127.0.0.1 and 10.10.0.5;
+add the LAN address to `--interfaces` if clients come via 192.168.88.x).
+Clients use one shared certificate `tuba` (networks
+`192.168.88.0/24,10.10.0.0/24,127.0.0.1`); names come from each `client.conf`.
+
+**Measured media scaling** (`tests/measure_media`): CPU **O(N)**, ~0.085
+cores/participant in-process; threads ~10/participant server-side. No SFU needed
+at target scale for audio.
 
 ## Code layout
 
 ```
-common/          shared lib: sqlite, schema (versions + migrations),
-                 validation (incl. CIDR), frame, message, tls (no-EC policy,
-                 mTLS), tls_transport, net, thread_pool, settings, protocol,
-                 config, async_tls (full-duplex SSL coroutine adapter)
-common/media/    gst_runtime (GLib thread) + webrtc_peer (webrtcbin wrapper)
-                 + pcm_mixer (N-client mix-minus, frame-coalesced)
-server/          conference-server: async coroutine TLS control + room_manager
-                 + per-room mix-minus media (peer on room.join)
-client/          conference-client: mutual TLS + control + WebRtcPeer answerer;
-                 client_settings (client.conf + command line);
-                 conference-client-gui (Qt5 Widgets, M5): gui_client.* + gui_main.cpp
-admin/           conference-admin CLI (SQLite config/rooms/clients, migrate)
-scripts/         gen_cert.sh (server, RSA-4096), gen_client_cert.sh (client)
-tests/           24 CTest suites + measure_media (manual scaling tool)
-docs/            decisions.md, protocol.md
-spike/           webrtc_loopback.c (standalone spike)
+common/          sqlite, schema (v4 + migrations), validation (CIDR lists,
+                 host names), frame, message, tls (no-EC policy, mTLS),
+                 tls_transport (failure reasons), net, thread_pool, settings
+                 (incl. xmpp_*), protocol, config, async_tls (coroutine SSL,
+                 last_error)
+common/media/    gst_runtime, webrtc_peer (mic/speaker volume elements),
+                 pcm_mixer (mix-minus + echo mode), dtls_policy (OpenSSL hooks:
+                 DTLS policy, SDP fingerprint check, 4096-bit DTLS certs, and
+                 the chat TLS policy for libstrophe)
+server/          conference-server: coroutine TLS control on a strand per
+                 connection, room_manager (room kinds), per-room mixers,
+                 welcome.chat
+client/          client (mTLS control + WebRtcPeer answerer), client_settings
+                 (client.conf, --server-ip/--port/--config/--connect/--join,
+                 save_client_settings), chat_client (libstrophe XMPP),
+                 conference-client-gui (Qt5): gui_client.* + gui_main.cpp
+admin/           conference-admin (config, clients by id/cert/pin, rooms
+                 incl. --echo, migrate)
+scripts/         gen_cert.sh (server RSA-4096 + pin), gen_client_cert.sh,
+                 gen_prosody_config.sh (standalone or --system conf.d include)
+tests/           26 CTest suites (25 run; sfu excluded) + measure_media
+docs/            decisions.md, protocol.md, hardware-test.md
 ```
 
-## M4.2 mix-minus — status + remaining
+## Database (schema v4)
 
-Goal: per-recipient mix-minus (each client hears everyone else, not themselves).
-**DONE for N clients, wired into the server** (`test_mixminus` and
-`test_room_mixminus` pass: A=sine hears silence, B/C=silence hear A's tone).
-`common/media/pcm_mixer.{hpp,cpp}` sums the other clients' latest frames
-(saturating clip) and pushes each mix; `server/server.cpp` creates a `WebRtcPeer`
-per connection on `room.join` and wires it into the room's `PcmMixer`.
+- `clients(id, network, cert_pin UNIQUE, enabled)` — no names (display names
+  come from `client.conf`); `network` is a comma-separated CIDR list. Admin
+  commands take `<client>` = id, certificate file or pin.
+- `rooms(id, name, enabled, capacity, kind)` — `kind` = `conference`
+  (mix-minus) or `echo` (each participant hears only themselves, 2 s later).
+- `server_config`: bind/port/threads/cert/key + `xmpp_domain`,
+  `xmpp_muc_domain`, `xmpp_port`, `xmpp_host` (empty `xmpp_domain` = no chat).
+- `conference-admin <db> migrate` upgrades 1 → 4 in place (prints old client
+  names with their ids); the server refuses an out-of-date schema.
 
-- **Separate pipeline per peer** (a shared pipeline forms a graph cycle).
-- **Relay/mix PCM in code**: `enable_audio_receive` gives each client's decoded
-  PCM (`GstSample*`); `PcmMixer::on_pcm` pushes the mix to each peer's
-  `enable_audio_send` appsrc.
-- **`appsrc` caps must include `layout=interleaved`** (else `not-negotiated`).
-- **Per-room mixers**: the server keeps a `map<room, shared_ptr<PcmMixer>>`;
-  `room.join` adds the session's appsrc, `room.leave`/disconnect removes it
-  (before the peer is destroyed, since the peer owns the appsrc).
-- **Passive appsrc needs a silence bootstrap**: unlike `audiotestsrc`, the
-  mix-minus appsrc produces nothing until the mixer pushes, so the webrtcbin
-  never emits `on-negotiation-needed` → no offer. The server pushes a few
-  silence buffers after `create_offer()` to establish caps and trigger the offer.
-- **Frame coalescing (O(N) fix)**: `PcmMixer` emits at most one round of mixes
-  per ~20 ms (wall-clock throttle) and computes `mix = total - own` (sum once).
-  Without this, every incoming frame re-encoded N-1 peers → O(N²) CPU. Measured
-  steady-state CPU is now O(N), ~0.085 cores/participant in-process.
-- **Shared ownership**: cross-object callbacks hold `std::shared_ptr` (e.g. the
-  mixer) so it stays alive exactly as long as it's referenced — do NOT rely on
-  declaration order.
+## Audio pipeline notes
 
-Remaining (later milestones): dynamic mid-room re-negotiation optimization
-(currently a fresh peer per join), and per-recipient video.
+- **Separate pipeline per peer**; PCM relayed/mixed in code (`PcmMixer`), mix
+  = total − own, at most one round per ~20 ms (O(N)).
+- **Mixed buffers have no PTS** — the recipient's appsrc (`do-timestamp`)
+  stamps them. Copying the triggering frame's PTS mixed different
+  participants' time origins (join times) → playback lagged up to ~1 minute.
+- **Echo rooms**: `PcmMixer(echo=true, 100 frames)` — own audio back after 2 s,
+  silence during warm-up and while muted.
+- **Mute**: server keeps the client's last `media.state` across joins and
+  applies it when the peer is added to a mixer.
+- **Client levels**: `volume` element after `webrtcdsp` on the mic path (so AGC
+  doesn't undo it) and before the echo probe on the playback path; 0–200 %,
+  `mic_volume` / `speaker_volume` in `client.conf`, "Save levels and devices".
+- **Push-to-talk**: Space via an application event filter (auto-repeat
+  ignored, not while typing); "Push-to-talk mode" = muted unless held.
+- Two machines in one room still echo a little (AEC only cancels its own
+  speaker) — use headphones / separate rooms.
 
-## M4 mute + validation
+## Chat (XMPP)
 
-- **Mute** (`media.state {muted: bool}`): `PcmMixer::set_muted` excludes a muted
-  participant from everyone else's mix (they still hear others); `RoomManager`
-  tracks and broadcasts the mute via `participant.update`. Tested by
-  `test_room_mute` (b hears a → a mutes → b hears silence → a unmutes → b hears a).
-- **Cross-room isolation**: one `PcmMixer` per room, so audio never leaks across
-  rooms. Tested by `test_room_isolation` (a sine in `standup` is inaudible to the
-  silence-only `general` room).
-- **No stale participants**: leave/disconnect removes the session from the mixer
-  before the peer is destroyed. Tested by the `test_room_mixminus` leave check.
-- **Safe clipping**: saturating clip in `emit_mixes` (int32 accumulator → clamp to
-  int16).
+- Prosody: anonymous login, MUC rooms named like conference rooms
+  (persistent, history 50, MAM 1 year, `muc_room_locking = false`), TLS 1.3 /
+  ffdhe4096 / RSA only, no s2s. Access control = listening interfaces only.
+- `conference-server` sends `welcome.chat {domain, muc, port, host}`; the
+  client connects to `host` (default: the control server's address), checks the
+  certificate against the same SPKI pin, and joins `<room>@<muc>` when it joins
+  the conference room (nick = display name, conflicts → "name (2)").
+- libstrophe exposes no SSL_CTX: the `SSL_CTX_set_default_verify_paths` hook
+  applies the control-channel TLS policy (OpenSSL's default groups lack
+  ffdhe4096). Works with libstrophe 0.11 (server) and 0.14 (dev).
+- Private messages are MUC private messages within a room; not archived
+  server-side (anonymous accounts).
+- GUI: right half of the window — room tab, `@nick` private tabs, unread `*`.
 
-## M5 Qt5 GUI client — done
+## Key gotchas (see decisions.md for more)
 
-`client/gui_client.{hpp,cpp}` + `client/gui_main.cpp` build `conference-client-gui`
-(Qt5 Widgets, guarded by `Qt5_FOUND`). `ClientController` (QObject) runs the
-blocking `ConferenceClient` connect + receive loop on a worker thread and forwards
-control events to the UI thread via queued signals; `MainWindow` shows connection
-status, an editable name field, a room list + join/leave, a participant list (from
-snapshot/update, with muted + 🔊, and a mute checkbox + push-to-talk button.
-Device selection (mic/speaker combo boxes) enumerates PulseAudio devices via
-`pactl`; the "Connect" button is user-triggered so devices can be chosen first.
+- GStreamer: `create-offer`/`set-*-description` take `GstPromise` by value;
+  offers need a full NULL→PLAYING with media linked; answerer PLAYING before
+  `set-remote-description`; `g_main_context_invoke()` doesn't block reliably.
+- **OpenSSL forbids concurrent SSL_read/SSL_write on one SSL.** Server: reader
+  and writer coroutines of a connection run on one strand. Client: one I/O
+  mutex, and `receive()` polls for data before taking it. Interleaving caused
+  bogus "read failed: timed out" disconnects under load.
+- Server sends no TLS session tickets (a client reading under its lock would
+  block on a non-application record).
+- `gen_prosody_config.sh --system` must leave the file readable by the
+  `prosody` group (fixed in the script).
+- GCC `-Wmismatched-new-delete` warning on Boost.Asio coroutines in
+  `server.cpp` is a known false positive.
 
-**Real audio**: `WebRtcPeer::add_mic_source()` (autoaudiosrc → pulsesrc fallback)
-replaces the synthetic send source, and `WebRtcPeer::enable_speaker()` links the
-receive tee to `autoaudiosink`. `ConferenceClient::start_real_audio()` wires both
-for the GUI. The console client still uses synthetic audio for tests.
+## Open items / ideas
 
-**Echo cancellation** (`WebRtcPeer::enable_echo_cancellation()`): inserts
-`webrtcdsp` (WebRTC AudioProcessing — AEC + noise suppression + gain + high-pass)
-into the mic path, normalized to 48 kHz S16LE mono, with a `webrtcechoprobe` in
-the playback path (`tee → probe → sink`) as the far-end reference. This is
-cross-platform (works wherever GStreamer does), unlike PulseAudio's Linux-only
-`module-echo-cancel`. The probe is created eagerly (before PAUSED) — the webrtcdsp
-errors if it can't find its probe at startup. A compiled-in `audio_source`/
-`audio_sink` override (`CONF_CLIENT_AUDIO_SOURCE`/`SINK`) still allows pointing at
-a specific PulseAudio device where desired.
-
-**Speaking indicator** is server-side (`RoomManager::update_speaking`), broadcasting
-`participant.update {event:"speaking"}` to the room (including the speaker).
-
-Remaining M5 (optional, not blocking):
-- Two-machine echo-cancellation verification (mic near speaker; far end hears no
-  self-echo).
-- Per-participant speaking *levels* (currently a bool), Opus FEC.
-
-## Key GStreamer gotchas (from decisions.md, non-obvious)
-
-- `create-offer`/`create-answer`/`set-*-description` take `GstPromise` **by
-  value**, not `&promise`.
-- Promise reply is a `GstStructure`; extract via
-  `gst_structure_get(reply,"offer"/"answer",GST_TYPE_WEBRTC_SESSION_DESCRIPTION,&d,NULL)`.
-- `gst_webrtc_session_description_new()` takes ownership of the SDP message.
-- Offer only carries codec caps/SSRC if the pipeline does a full NULL→PLAYING
-  transition with media linked (build in NULL, then play).
-- Answerer must be PLAYING before `set-remote-description`.
-- `g_main_context_invoke()` does NOT block reliably → use idle `GSource` +
-  `std::promise`/`future` (see `gst_runtime.cpp`).
-- Concurrent SSL read (one thread) + write (callbacks): `SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER`
-  + write mutex; `shutdown(fd,SHUT_RDWR)` before `SSL_free` to unblock a reader.
-
-## Unresolved / needs user
-
-- Target distro/desktop (Wayland vs X11), participant count, per-room ACLs,
-  distribution/licensing. Server is at 10.10.0.5, first client alice at
-  10.10.0.10; clients may also connect from the server's LAN (per-client CIDR).
-- `test_sfu` failure on GStreamer 1.26.
+- Prosody on 10.10.0.5: add the LAN address to `--interfaces` if needed.
+- Mic level meter in the GUI (see what you send without the echo room).
+- Chat login by a one-time token from conference-server instead of anonymous,
+  if open access on the VPN/LAN becomes a problem.
+- Optionally disable AGC in `webrtcdsp` if background noise is boosted.
+- `test_sfu` failure on GStreamer 1.26; M6 SFU wiring.
+- Target distro/desktop (Wayland vs X11), participant count, per-room ACLs.
