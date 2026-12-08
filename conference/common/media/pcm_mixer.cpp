@@ -109,7 +109,14 @@ void PcmMixer::emit_mixes(std::size_t n, GstClockTime pts) {
       }
       gst_buffer_unmap(out, &om);
     }
-    GST_BUFFER_PTS(out) = pts;
+    // No PTS: the recipient's appsrc (do-timestamp) stamps it with its own
+    // pipeline's running time. `pts` comes from whichever participant's frame
+    // triggered this round, and each participant's pipeline has its own time
+    // origin (its join time), so copying it made the mixed stream jump back
+    // and forth by the difference in join times: playback then stalled or
+    // lagged by up to that much (observed: ~1 minute), or dropped audio.
+    (void)pts;
+    GST_BUFFER_PTS(out) = GST_CLOCK_TIME_NONE;
     if (n > 0) GST_BUFFER_DURATION(out) = n * GST_SECOND / 48000;
     gst_app_src_push_buffer(GST_APP_SRC(p.appsrc), out);
   }

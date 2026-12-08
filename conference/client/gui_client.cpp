@@ -18,6 +18,7 @@
 #include "gui_client.hpp"
 
 #include <QApplication>
+#include <QKeyEvent>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -128,6 +129,8 @@ void ClientController::leaveRoom() {
 }
 
 void ClientController::setMuted(bool muted) {
+  // Send only real changes (push-to-talk and the checkbox both land here).
+  if (last_muted_.exchange(muted ? 1 : 0) == (muted ? 1 : 0)) return;
   Message m;
   m.type = MessageType::MediaState;
   m.payload = {{"muted", muted}};
@@ -211,6 +214,7 @@ void ClientController::run() {
     return;
   }
   clog("connected (TLS established)");
+  last_muted_.store(-1);  // new session: the server starts unmuted
   emit connected();
   const auto connected_at = std::chrono::steady_clock::now();
   auto last_rx = connected_at;
@@ -409,8 +413,10 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   sink_combo_ = new QComboBox(central);
   vbox->addWidget(sink_combo_);
 
-  talk_button_ = new QPushButton("Push to Talk (hold)", central);
-  talk_button_->setShortcut(QKeySequence(Qt::Key_Space));
+  talk_button_ = new QPushButton("Push to Talk (hold, or hold Space)", central);
+  // Space is handled by eventFilter (a button shortcut fires repeated
+  // press/release pairs while the key auto-repeats, toggling mute rapidly).
+  qApp->installEventFilter(this);
   vbox->addWidget(talk_button_);
 
   setCentralWidget(central);
@@ -531,9 +537,33 @@ void MainWindow::onLeave() {
 
 void MainWindow::onMute(bool muted) { controller_.setMuted(muted); }
 
+// Push-to-talk unmutes while held; on release the mute checkbox decides.
 void MainWindow::onTalkPressed() { controller_.setMuted(false); }
 
-void MainWindow::onTalkReleased() { controller_.setMuted(true); }
+void MainWindow::onTalkReleased() {
+  controller_.setMuted(mute_check_->isChecked());
+}
+
+bool MainWindow::eventFilter(QObject* obj, QEvent* event) {
+  if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
+    auto* key = static_cast<QKeyEvent*>(event);
+    if (key->key() == Qt::Key_Space && isActiveWindow() &&
+        !qobject_cast<QLineEdit*>(QApplication::focusWidget())) {
+      if (!key->isAutoRepeat()) {
+        const bool press = event->type() == QEvent::KeyPress;
+        if (press && !talking_) {
+          talking_ = true;
+          onTalkPressed();
+        } else if (!press && talking_) {
+          talking_ = false;
+          onTalkReleased();
+        }
+      }
+      return true;  // don't let Space also "click" the focused button
+    }
+  }
+  return QMainWindow::eventFilter(obj, event);
+}
 
 void MainWindow::rebuildParticipants(const QVariantList& participants) {
   participants_ = participants;

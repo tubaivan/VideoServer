@@ -97,6 +97,7 @@ class ClientController : public QObject {
   std::thread worker_;
   std::atomic<bool> running_{false};
   std::string name_;
+  std::atomic<int> last_muted_{-1};  // last sent mute state (-1 = none yet)
 };
 
 // The main window: connection status, room selector, participant list, mute.
@@ -105,6 +106,11 @@ class MainWindow : public QMainWindow {
  public:
   explicit MainWindow(ClientController& controller, QWidget* parent = nullptr);
   ~MainWindow() override;
+
+ protected:
+  // Push-to-talk on the space bar: press/release only (auto-repeat ignored),
+  // and not while typing in a text field.
+  bool eventFilter(QObject* obj, QEvent* event) override;
 
  private slots:
   void onConnect();
@@ -132,6 +138,7 @@ class MainWindow : public QMainWindow {
   QComboBox* sink_combo_ = nullptr;
 
   QString current_room_;
+  bool talking_ = false;
   QVariantList participants_;
 };
 
