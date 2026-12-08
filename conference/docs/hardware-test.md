@@ -71,9 +71,11 @@ $ADMIN "$DB" client list
 ```
 
 `client add <network> <client.crt | pin>` — a client is a certificate plus the
-network it may connect from. `<network>` is CIDR (`192.168.0.0/24`,
-`fd00::/64`) or a single address (`10.10.0.10` = `/32`). Several clients may
-share a network.
+networks it may connect from. `<network>` is CIDR (`192.168.0.0/24`,
+`fd00::/64`), a single address (`10.10.0.10` = `/32`), or a comma-separated
+list (`192.168.88.0/24,10.10.0.0/24,127.0.0.1` — LAN, VPN and the server
+itself). Several clients may share a network; several machines may share one
+certificate.
 
 The server stores **no client names**: each participant's display name is
 `name = ...` in its own `client.conf` (section 6), sent in hello.
@@ -101,8 +103,13 @@ build/server/conference-server --db "$DB" --bind-ip 0.0.0.0
 # or with flags: --cert certs/server.crt --key certs/server.key
 ```
 
-Rejected connections are logged with the reason (no client certificate,
-unknown certificate, address outside the client's network, disabled).
+With `--verbose` the server logs every connection: rejected ones with the
+reason (no client certificate, unknown certificate, address outside the
+client's networks, disabled), and every disconnect with the reason (peer
+closed, closed without TLS close, timed out, connection reset, bad message,
+server shutting down), how long it was connected and how long since its last
+message. The GUI client logs the same on stderr (run it from a terminal) and
+shows the reason in the status line.
 
 ## 6. GUI clients (one per participant)
 

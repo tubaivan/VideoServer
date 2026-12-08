@@ -29,6 +29,7 @@
 
 #include <openssl/ssl.h>
 
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -58,9 +59,16 @@ class AsyncSsl {
   // Close the underlying socket (cancels pending async operations).
   void close();
 
+  // Why the last handshake / read_some / write_some failed (for logs).
+  std::string last_error() const;
+
  private:
+  void set_error(std::string why);
+
   boost::asio::ip::tcp::socket socket_;
   SSL* ssl_ = nullptr;
+  mutable std::mutex error_mutex_;
+  std::string last_error_;
 };
 
 // Framed I/O over AsyncSsl (4-byte big-endian length prefix, max frame size).

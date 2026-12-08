@@ -56,8 +56,9 @@ Usage:
   conference-admin <db> room set-enabled <name> <0|1>
 
 <network> is CIDR (192.168.0.0/24, fd00::/64) or a single address (= /32,
-/128). A client may connect from any address in its network and is identified
-by its certificate (scripts/gen_client_cert.sh).
+/128), or a comma-separated list of them (192.168.88.0/24,10.10.0.0/24). A
+client may connect from any address in its networks and is identified by its
+certificate (scripts/gen_client_cert.sh).
 
 <client> is the id shown by 'client list', the client's certificate file, or
 its pin. The server stores no client names: each participant's display name
@@ -114,11 +115,12 @@ void cmd_init(SqliteDb& db, const std::string& schema_path) {
   cmd_migrate(db);  // upgrade an existing older database in place
 }
 
+// One network or a comma-separated list ("192.168.88.0/24,10.10.0.0/24").
 std::string network_arg(const std::string& arg) {
-  conf::IpNetwork net;
+  std::vector<conf::IpNetwork> nets;
   std::string err;
-  if (!conf::parse_network(arg, net, err)) fail(err);
-  return conf::format_network(net);
+  if (!conf::parse_network_list(arg, nets, err)) fail(err);
+  return conf::format_network_list(nets);
 }
 
 void cmd_seed(SqliteDb& db) {

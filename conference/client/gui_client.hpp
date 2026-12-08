@@ -74,7 +74,7 @@ class ClientController : public QObject {
   void statusChanged(const QString& status);
   void connected();
   void connectionFailed(const QString& reason);
-  void disconnected();
+  void disconnected(const QString& reason);
   void roomsReceived(const QStringList& rooms);
   void participantSnapshot(const QString& room, const QVariantList& participants);
   void participantUpdate(const QString& room, const QString& event,

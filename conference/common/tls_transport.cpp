@@ -19,13 +19,72 @@
 
 #include "frame.hpp"
 
+#include <openssl/err.h>
+
+#include <cerrno>
+#include <cstring>
+
 namespace conf {
+
+namespace {
+thread_local std::string t_last_io_error;
+}
+
+std::string ssl_failure_reason(SSL* ssl, int ret) {
+  const int saved_errno = errno;
+  const int err = SSL_get_error(ssl, ret);
+  std::string why;
+  switch (err) {
+    case SSL_ERROR_ZERO_RETURN:
+      why = "peer closed the TLS session (close_notify)";
+      break;
+    case SSL_ERROR_WANT_READ:
+    case SSL_ERROR_WANT_WRITE:
+      // Blocking socket with SO_RCVTIMEO/SO_SNDTIMEO: the timeout expired.
+      why = "timed out (no data within the socket timeout)";
+      break;
+    case SSL_ERROR_SYSCALL:
+      if (unsigned long e = ERR_peek_error()) {
+        char buf[256];
+        ERR_error_string_n(e, buf, sizeof(buf));
+        why = std::string("TLS/system error: ") + buf;
+      } else if (saved_errno == 0) {
+        why = "connection closed by peer (TCP EOF)";
+      } else if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+        why = "timed out (no data within the socket timeout)";
+      } else {
+        why = std::strerror(saved_errno);
+      }
+      break;
+    case SSL_ERROR_SSL: {
+      unsigned long e = ERR_peek_last_error();
+      if (ERR_GET_REASON(e) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+        why = "connection closed by peer without TLS close (process killed, "
+              "network dropped or peer crashed)";
+        break;
+      }
+      char buf[256];
+      ERR_error_string_n(e, buf, sizeof(buf));
+      why = std::string("TLS error: ") + (e ? buf : "unknown");
+      break;
+    }
+    default:
+      why = "SSL error " + std::to_string(err);
+  }
+  ERR_clear_error();
+  return why;
+}
+
+const std::string& last_ssl_io_error() { return t_last_io_error; }
 
 bool ssl_write_all(SSL* ssl, const char* data, std::size_t n) {
   std::size_t off = 0;
   while (off < n) {
     int r = SSL_write(ssl, data + off, static_cast<int>(n - off));
-    if (r <= 0) return false;
+    if (r <= 0) {
+      t_last_io_error = ssl_failure_reason(ssl, r);
+      return false;
+    }
     off += static_cast<std::size_t>(r);
   }
   return true;
@@ -35,7 +94,11 @@ bool ssl_read_exact(SSL* ssl, char* data, std::size_t n) {
   std::size_t off = 0;
   while (off < n) {
     int r = SSL_read(ssl, data + off, static_cast<int>(n - off));
-    if (r <= 0) return false;
+    if (r <= 0) {
+      t_last_io_error = ssl_failure_reason(ssl, r);
+      if (off > 0) t_last_io_error += " (in the middle of a frame)";
+      return false;
+    }
     off += static_cast<std::size_t>(r);
   }
   return true;

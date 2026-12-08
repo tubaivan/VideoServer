@@ -29,7 +29,9 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -160,14 +162,46 @@ void ClientController::enumerateDevices() {
   emit devicesEnumerated(sources, sinks);
 }
 
+namespace {
+
+// Timestamped connection log on stderr (run the client from a terminal to see
+// why it disconnected).
+void clog(const std::string& msg) {
+  using namespace std::chrono;
+  const auto now = system_clock::now();
+  const std::time_t t = system_clock::to_time_t(now);
+  const int ms = static_cast<int>(
+      duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  char ts[32];
+  std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm);
+  std::fprintf(stderr, "[%s.%03d] %s\n", ts, ms, msg.c_str());
+}
+
+long long secs_since(std::chrono::steady_clock::time_point t) {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::steady_clock::now() - t)
+      .count();
+}
+
+}  // namespace
+
 void ClientController::run() {
+  clog("connecting to " + cfg_.server_vpn_ip + ":" +
+       std::to_string(cfg_.control_port) + " as '" + name_ + "'");
   try {
     client_->connect();
   } catch (const std::exception& e) {
+    clog(std::string("connect failed: ") + e.what());
+    running_.store(false);  // allow another attempt
     emit connectionFailed(QString::fromStdString(e.what()));
     return;
   }
+  clog("connected (TLS established)");
   emit connected();
+  const auto connected_at = std::chrono::steady_clock::now();
+  auto last_rx = connected_at;
 
   Message hello;
   hello.type = MessageType::Hello;
@@ -179,13 +213,39 @@ void ClientController::run() {
 
   refreshRooms();
 
+  // Keepalive: the socket has a 10 s read timeout, so a quiet connection
+  // (e.g. before joining a room) would otherwise be dropped. When nothing
+  // arrives for 4 s, ping from this same thread (no concurrent SSL_read).
+  std::string reason;
   while (running_.load()) {
+    if (!client_->wait_readable(4000)) {
+      Message ping;
+      ping.type = MessageType::Ping;
+      if (!client_->send(ping)) {
+        reason = client_->last_error();
+        break;
+      }
+      continue;
+    }
     Message m;
-    if (!client_->receive(m)) break;
+    try {
+      if (!client_->receive(m)) {
+        reason = client_->last_error();
+        break;
+      }
+    } catch (const std::exception& e) {
+      reason = std::string("bad message from server: ") + e.what();
+      break;
+    }
+    last_rx = std::chrono::steady_clock::now();
     handle(m);
   }
+  if (!running_.load()) reason = "closed by this client";
+  clog("disconnected: " + reason + "; connected " +
+       std::to_string(secs_since(connected_at)) + " s, last message from "
+       "server " + std::to_string(secs_since(last_rx)) + " s ago");
   running_.store(false);  // allow a later reconnect
-  emit disconnected();
+  emit disconnected(QString::fromStdString(reason));
 }
 
 void ClientController::handle(const Message& msg) {
@@ -260,6 +320,7 @@ void ClientController::handle(const Message& msg) {
       client_->route_media(msg);
       break;
     case MessageType::Error:
+      clog("server error: " + msg.payload.dump());
       if (msg.payload.contains("reason") && msg.payload["reason"].is_string()) {
         emit errorReceived(QString::fromStdString(msg.payload["reason"].get<std::string>()));
       }
@@ -357,8 +418,8 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
             connect_button_->setEnabled(true);
           });
   connect(&controller_, &ClientController::disconnected, this,
-          [this] {
-            status_label_->setText("Disconnected");
+          [this](const QString& reason) {
+            status_label_->setText("Disconnected: " + reason);
             connect_button_->setEnabled(true);  // allow reconnect
           });
   connect(&controller_, &ClientController::roomsReceived, this,

@@ -275,7 +275,7 @@ int main() {
 
   // --- Subnet: the same certificate is accepted from anywhere in its network
   //     (127.0.0.0/8), and rejected again once the network is narrowed ---
-  set_client_network(db_path, "127.0.0.0/8");
+  set_client_network(db_path, "10.10.0.0/24,127.0.0.0/8");  // a list
   {
     ConferenceClient c(make_cfg("127.0.0.2", port, pin, "roaming"));
     CHECK_NOTHROW(c.connect());

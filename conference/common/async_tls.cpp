@@ -19,6 +19,7 @@
 
 #include "errors.hpp"
 #include "frame.hpp"
+#include "tls_transport.hpp"
 
 #include <utility>
 
@@ -44,6 +45,16 @@ void AsyncSsl::close() {
   socket_.close(ec);
 }
 
+std::string AsyncSsl::last_error() const {
+  std::lock_guard<std::mutex> lk(error_mutex_);
+  return last_error_.empty() ? "unknown" : last_error_;
+}
+
+void AsyncSsl::set_error(std::string why) {
+  std::lock_guard<std::mutex> lk(error_mutex_);
+  last_error_ = std::move(why);
+}
+
 boost::asio::awaitable<boost::system::error_code> AsyncSsl::handshake(
     bool server) {
   if (server)
@@ -59,13 +70,20 @@ boost::asio::awaitable<boost::system::error_code> AsyncSsl::handshake(
       boost::system::error_code ec;
       co_await socket_.async_wait(boost::asio::ip::tcp::socket::wait_read,
                                   redirect_error(use_awaitable, ec));
-      if (ec) co_return ec;
+      if (ec) {
+        set_error("socket: " + ec.message());
+        co_return ec;
+      }
     } else if (err == SSL_ERROR_WANT_WRITE) {
       boost::system::error_code ec;
       co_await socket_.async_wait(boost::asio::ip::tcp::socket::wait_write,
                                   redirect_error(use_awaitable, ec));
-      if (ec) co_return ec;
+      if (ec) {
+        set_error("socket: " + ec.message());
+        co_return ec;
+      }
     } else {
+      set_error(ssl_failure_reason(ssl_, r));
       co_return boost::system::error_code(boost::asio::error::eof);
     }
   }
@@ -81,14 +99,21 @@ boost::asio::awaitable<std::size_t> AsyncSsl::read_some(
       boost::system::error_code ec;
       co_await socket_.async_wait(boost::asio::ip::tcp::socket::wait_read,
                                   redirect_error(use_awaitable, ec));
-      if (ec) co_return 0;
+      if (ec) {
+        set_error("socket: " + ec.message());
+        co_return 0;
+      }
     } else if (err == SSL_ERROR_WANT_WRITE) {
       boost::system::error_code ec;
       co_await socket_.async_wait(boost::asio::ip::tcp::socket::wait_write,
                                   redirect_error(use_awaitable, ec));
-      if (ec) co_return 0;
+      if (ec) {
+        set_error("socket: " + ec.message());
+        co_return 0;
+      }
     } else {
-      co_return 0;  // EOF or error
+      set_error(ssl_failure_reason(ssl_, r));  // EOF or error
+      co_return 0;
     }
   }
 }
@@ -103,13 +128,20 @@ boost::asio::awaitable<std::size_t> AsyncSsl::write_some(
       boost::system::error_code ec;
       co_await socket_.async_wait(boost::asio::ip::tcp::socket::wait_read,
                                   redirect_error(use_awaitable, ec));
-      if (ec) co_return 0;
+      if (ec) {
+        set_error("socket: " + ec.message());
+        co_return 0;
+      }
     } else if (err == SSL_ERROR_WANT_WRITE) {
       boost::system::error_code ec;
       co_await socket_.async_wait(boost::asio::ip::tcp::socket::wait_write,
                                   redirect_error(use_awaitable, ec));
-      if (ec) co_return 0;
+      if (ec) {
+        set_error("socket: " + ec.message());
+        co_return 0;
+      }
     } else {
+      set_error(ssl_failure_reason(ssl_, r));
       co_return 0;
     }
   }

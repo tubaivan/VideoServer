@@ -38,8 +38,8 @@ CREATE TABLE IF NOT EXISTS media_config (
 
 -- Authorized clients (schema version 3). Identity is the client
 -- certificate's SPKI SHA-256 pin (mutual TLS); the connection must also come
--- from inside the client's network (CIDR, e.g. 192.168.0.0/24 or a single
--- 10.10.0.10/32). No name is stored: each participant's display name comes
+-- from inside one of the client's networks (CIDR, e.g. 192.168.0.0/24 or a
+-- single 10.10.0.10/32; several as a comma-separated list). No name is stored: each participant's display name comes
 -- from its own client configuration. cert_pin may be NULL only for clients
 -- migrated from version 1 that have not been issued a certificate yet (they
 -- cannot connect).

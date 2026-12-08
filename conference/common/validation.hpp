@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace conf {
 
@@ -55,6 +56,15 @@ bool parse_network(std::string_view s, IpNetwork& out, std::string& error);
 
 // Canonical text form, e.g. "192.168.0.0/24".
 std::string format_network(const IpNetwork& net);
+
+// A comma-separated list of networks, e.g.
+// "192.168.88.0/24, 10.10.0.0/24, 127.0.0.1". Each entry as parse_network;
+// empty entries and an empty list are errors (fail closed).
+bool parse_network_list(std::string_view s, std::vector<IpNetwork>& out,
+                        std::string& error);
+
+// Canonical text form of a list: "192.168.88.0/24,10.10.0.0/24,127.0.0.1/32".
+std::string format_network_list(const std::vector<IpNetwork>& nets);
 
 // True if `ip` (IPv4, IPv6, or IPv4-mapped IPv6 such as ::ffff:192.168.0.7)
 // lies inside `net`. Invalid addresses are never inside.

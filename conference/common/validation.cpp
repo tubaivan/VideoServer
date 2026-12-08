@@ -163,6 +163,41 @@ bool parse_network(std::string_view s, IpNetwork& out, std::string& error) {
   return true;
 }
 
+bool parse_network_list(std::string_view s, std::vector<IpNetwork>& out,
+                        std::string& error) {
+  out.clear();
+  std::size_t start = 0;
+  for (;;) {
+    std::size_t comma = s.find(',', start);
+    std::string_view item = s.substr(
+        start, comma == std::string_view::npos ? std::string_view::npos
+                                               : comma - start);
+    while (!item.empty() && (item.front() == ' ' || item.front() == '\t'))
+      item.remove_prefix(1);
+    while (!item.empty() && (item.back() == ' ' || item.back() == '\t'))
+      item.remove_suffix(1);
+    if (item.empty()) {
+      error = "empty network in list: '" + std::string(s) + "'";
+      return false;
+    }
+    IpNetwork net;
+    if (!parse_network(item, net, error)) return false;
+    out.push_back(net);
+    if (comma == std::string_view::npos) break;
+    start = comma + 1;
+  }
+  return true;
+}
+
+std::string format_network_list(const std::vector<IpNetwork>& nets) {
+  std::string out;
+  for (const auto& n : nets) {
+    if (!out.empty()) out += ",";
+    out += format_network(n);
+  }
+  return out;
+}
+
 std::string format_network(const IpNetwork& net) {
   char buf[INET6_ADDRSTRLEN] = {};
   inet_ntop(net.v6 ? AF_INET6 : AF_INET, net.addr, buf, sizeof(buf));

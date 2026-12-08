@@ -58,6 +58,18 @@ class ConferenceClient {
   // on an oversize frame.
   bool receive(Message& out);
 
+  // Wait up to `timeout_ms` for incoming data. Returns true when receive() has
+  // something to read (or the connection is gone, so receive() will report
+  // it), false on timeout. The socket has a 10 s read timeout, so a reader
+  // must not sit in receive() through a quiet period: on timeout it sends a
+  // ping (the server answers with pong) to keep the connection alive.
+  bool wait_readable(int timeout_ms);
+
+  // Why the connection failed: the reason for the last failed send() or
+  // receive() ("read: connection closed by peer (TCP EOF)", "write: Broken
+  // pipe", ...). Thread-safe.
+  std::string last_error() const;
+
   // Create the media peer (answerer) with an audio receive chain; `fn` is
   // called for each decoded audio buffer. Answers are sent as media.answer,
   // ICE candidates as media.ice.
@@ -101,6 +113,9 @@ class ConferenceClient {
   int fd_ = -1;
 
   std::mutex write_mutex_;
+  mutable std::mutex error_mutex_;
+  std::string last_error_;
+  void set_error(std::string why);
   media::GstRuntime rt_;
   std::shared_ptr<media::WebRtcPeer> peer_;
   bool offer_received_ = false;  // set after the first media offer (for re-join)

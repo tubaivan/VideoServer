@@ -139,12 +139,17 @@ struct WriteQueue {
 };
 
 boost::asio::awaitable<void> writer(std::shared_ptr<AsyncSsl> conn,
-                                    std::shared_ptr<WriteQueue> q) {
+                                    std::shared_ptr<WriteQueue> q,
+                                    std::string peer) {
   for (;;) {
     std::string msg;
     while (q->pop(msg)) {
       bool ok = co_await async_write_frame(*conn, msg);
-      if (!ok) co_return;
+      if (!ok) {
+        if (!q->is_closed())
+          log("write to " + peer + " failed: " + conn->last_error());
+        co_return;
+      }
     }
     if (q->is_closed()) co_return;
     q->timer.expires_after(std::chrono::milliseconds(5));
@@ -273,16 +278,18 @@ std::optional<int> ConferenceServer::authorize_peer(
   }
   const int id = st.column_int(0);
   const std::string name = "client " + std::to_string(id);
-  IpNetwork net;
+  std::vector<IpNetwork> nets;
   std::string net_err;
-  if (!parse_network(st.column_text(1), net, net_err)) {
+  if (!parse_network_list(st.column_text(1), nets, net_err)) {
     why = name + " has an invalid network in the database (" +
           net_err + ")";
     return std::nullopt;
   }
-  if (!ip_in_network(ip, net)) {
-    why = name + " not allowed from this address (network " +
-          format_network(net) + ")";
+  bool inside = false;
+  for (const auto& net : nets) inside = inside || ip_in_network(ip, net);
+  if (!inside) {
+    why = name + " not allowed from this address (networks " +
+          format_network_list(nets) + ")";
     return std::nullopt;
   }
   if (st.column_int(2) != 1) {
@@ -300,7 +307,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   auto conn = std::make_shared<AsyncSsl>(std::move(socket), ssl);
   auto ec = co_await conn->handshake(true);
   if (ec) {
-    log("TLS handshake failed: " + peer_ip);
+    log("TLS handshake failed: " + peer_ip + " (" + conn->last_error() + ")");
     co_return;
   }
   log("TLS handshake complete: " + peer_ip);
@@ -331,7 +338,8 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   log("authorized " + peer_ip + " as client " + std::to_string(*client_id));
 
   auto queue = std::make_shared<WriteQueue>(pool_.io());
-  boost::asio::co_spawn(pool_.io(), writer(conn, queue), boost::asio::detached);
+  boost::asio::co_spawn(pool_.io(), writer(conn, queue, peer_ip + " client " + std::to_string(*client_id)),
+                        boost::asio::detached);
 
   auto send = [queue](const Message& m) { queue->push(m.serialize()); };
 
@@ -409,20 +417,30 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     current_room = room;
   };
 
+  const auto connected_at = std::chrono::steady_clock::now();
+  auto last_rx = connected_at;
+  std::string reason = "unknown";
   for (;;) {
     std::string payload;
     bool ok = false;
     try {
       ok = co_await async_read_frame(*conn, kMaxFrameSize, payload);
-    } catch (const ProtocolError&) {
+    } catch (const ProtocolError& e) {
+      reason = std::string("protocol error: ") + e.what();
       break;  // oversize frame -> close
     }
-    if (!ok) break;  // EOF / peer closed
+    if (!ok) {
+      reason = !running_.load() ? "server shutting down"
+                                : "read failed: " + conn->last_error();
+      break;  // EOF / peer closed
+    }
+    last_rx = std::chrono::steady_clock::now();
 
     Message msg;
     try {
       msg = Message::parse(payload);
-    } catch (const ProtocolError&) {
+    } catch (const ProtocolError& pe) {
+      reason = std::string("bad message: ") + pe.what();
       Message e;
       e.type = MessageType::Error;
       e.session_id = session_id;
@@ -574,7 +592,18 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     }
   }
 
-  log("disconnected: " + peer_ip);
+  {
+    using std::chrono::duration_cast;
+    using std::chrono::seconds;
+    const auto now = std::chrono::steady_clock::now();
+    log("disconnected: " + client_name + " (" + peer_ip + ", client " +
+        std::to_string(*client_id) + ", " + session_id + ") reason: " + reason +
+        "; connected " +
+        std::to_string(duration_cast<seconds>(now - connected_at).count()) +
+        " s, last message " +
+        std::to_string(duration_cast<seconds>(now - last_rx).count()) +
+        " s ago" + (current_room.empty() ? "" : ", room " + current_room));
+  }
   room_manager_.unregister_participant(session_id);
   destroy_media();
   queue->close();

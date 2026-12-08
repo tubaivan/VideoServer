@@ -20,6 +20,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace {
 int failures = 0;
@@ -157,6 +158,23 @@ int main() {
     CHECK(!parse_network("192.168.0/24", n, e));
     CHECK(!parse_network("", n, e));
     CHECK(!parse_network("fd00::/129", n, e));
+  }
+
+  // parse_network_list / format_network_list
+  {
+    std::vector<conf::IpNetwork> nets;
+    std::string e;
+    CHECK(conf::parse_network_list("192.168.88.0/24, 10.10.0.0/24,127.0.0.1",
+                                   nets, e));
+    CHECK(nets.size() == 3);
+    CHECK(conf::format_network_list(nets) ==
+          "192.168.88.0/24,10.10.0.0/24,127.0.0.1/32");
+    CHECK(conf::ip_in_network("10.10.0.10", nets[1]));
+    CHECK(conf::parse_network_list("10.0.0.0/8", nets, e) && nets.size() == 1);
+    CHECK(!conf::parse_network_list("", nets, e));
+    CHECK(!conf::parse_network_list("10.0.0.0/8,", nets, e));
+    CHECK(!conf::parse_network_list("10.0.0.0/8,,127.0.0.1", nets, e));
+    CHECK(!conf::parse_network_list("10.0.0.0/8,192.168.0.5/24", nets, e));
   }
 
   if (failures) {

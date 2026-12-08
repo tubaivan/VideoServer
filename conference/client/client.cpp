@@ -22,6 +22,7 @@
 
 #include <openssl/ssl.h>
 
+#include <poll.h>
 #include <unistd.h>
 
 #include <stdexcept>
@@ -38,6 +39,7 @@ void ConferenceClient::connect() {
   close();
   peer_.reset();
   offer_received_ = false;
+  set_error("");
 
   fd_ = net::tcp_connect(cfg_.server_vpn_ip, cfg_.control_port,
                          cfg_.source_ip);
@@ -66,16 +68,39 @@ void ConferenceClient::connect() {
   }
 }
 
+std::string ConferenceClient::last_error() const {
+  std::lock_guard<std::mutex> lk(error_mutex_);
+  return last_error_.empty() ? "unknown" : last_error_;
+}
+
+void ConferenceClient::set_error(std::string why) {
+  std::lock_guard<std::mutex> lk(error_mutex_);
+  last_error_ = std::move(why);
+}
+
 bool ConferenceClient::send(const Message& msg) {
   if (!ssl_) return false;
   std::lock_guard<std::mutex> lk(write_mutex_);
-  return ssl_write_frame(ssl_, msg.serialize());
+  if (ssl_write_frame(ssl_, msg.serialize())) return true;
+  set_error("write (" + std::string(to_string(msg.type)) +
+            "): " + last_ssl_io_error());
+  return false;
+}
+
+bool ConferenceClient::wait_readable(int timeout_ms) {
+  if (!ssl_ || fd_ < 0) return true;  // receive() reports the closed state
+  if (SSL_pending(ssl_) > 0) return true;
+  pollfd p{fd_, POLLIN, 0};
+  return ::poll(&p, 1, timeout_ms) != 0;  // >0 readable/error, <0 EINTR etc.
 }
 
 bool ConferenceClient::receive(Message& out) {
   if (!ssl_) return false;
   std::string payload;
-  if (!ssl_read_frame(ssl_, kMaxFrameSize, payload)) return false;
+  if (!ssl_read_frame(ssl_, kMaxFrameSize, payload)) {
+    set_error("read: " + last_ssl_io_error());
+    return false;
+  }
   out = Message::parse(payload);
   return true;
 }

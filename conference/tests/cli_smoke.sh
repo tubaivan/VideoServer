@@ -44,6 +44,10 @@ expect_fail() {  # expect_fail <description> <admin args...>
 "$BIN" "$DB" client add 192.0.2.30 "$PIN_C" >/dev/null     # bare IP = /32
 "$BIN" "$DB" client list | grep -q $'^3\t192.0.2.30/32\t' || {
   echo "FAIL: bare IP not stored as /32"; exit 1; }
+"$BIN" "$DB" client set-network 3 "192.0.2.30, 10.10.0.0/24" >/dev/null   # list
+"$BIN" "$DB" client list | grep -q $'^3\t192.0.2.30/32,10.10.0.0/24\t' || {
+  echo "FAIL: network list not stored"; exit 1; }
+expect_fail "bad entry in network list accepted" client set-network 3 "10.10.0.0/24,"
 expect_fail "name accepted (names come from the client config)" \
   client add alice 198.51.100.0/24 "$(printf 'd%.0s' {1..64})"
 expect_fail "duplicate certificate pin accepted" client add 198.51.100.0/24 "$PIN_A"

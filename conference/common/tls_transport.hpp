@@ -35,6 +35,16 @@ namespace conf {
 bool ssl_write_all(SSL* ssl, const char* data, std::size_t n);
 bool ssl_read_exact(SSL* ssl, char* data, std::size_t n);
 
+// Human-readable reason for a failed SSL_read/SSL_write/SSL_accept/SSL_connect
+// that returned `ret`. Call right after the failing call (uses errno and the
+// OpenSSL error queue, which it clears). E.g. "connection closed by peer",
+// "timed out", "Connection reset by peer", "TLS error: ...".
+std::string ssl_failure_reason(SSL* ssl, int ret);
+
+// Reason for the last failure of ssl_write_all / ssl_read_exact (and so the
+// frame functions) on the calling thread.
+const std::string& last_ssl_io_error();
+
 // Write a length-prefixed frame containing `payload`.
 bool ssl_write_frame(SSL* ssl, std::string_view payload);
 
