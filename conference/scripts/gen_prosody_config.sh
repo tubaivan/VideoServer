@@ -169,4 +169,11 @@ Component "$MUC" "muc"
 EOF
 } > "$OUT"
 
+# The packaged Prosody runs as user 'prosody': it must be able to read the
+# include (the file is 0640 because of umask 027).
+if [ "$SYSTEM" = 1 ] && getent group prosody >/dev/null 2>&1; then
+  chgrp prosody "$OUT"
+  chmod 640 "$OUT"
+fi
+
 echo "wrote $OUT (domain $DOMAIN, muc $MUC, port $PORT, interfaces $INTERFACES)"
