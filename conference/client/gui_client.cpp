@@ -17,6 +17,8 @@
 
 #include "gui_client.hpp"
 
+#include "client_settings.hpp"
+
 #include <QApplication>
 #include <QKeyEvent>
 #include <QCheckBox>
@@ -26,7 +28,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -385,7 +389,7 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   // Level sliders, 0-200 %: microphone (sent, after echo cancellation) and
   // speaker (playback).
   auto add_level = [&](const QString& title, int initial, QLabel*& label,
-                       void (ClientController::*apply)(int)) {
+                       QSlider*& out, void (ClientController::*apply)(int)) {
     auto* row = new QHBoxLayout();
     label = new QLabel(central);
     label->setMinimumWidth(130);
@@ -394,6 +398,7 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
     slider->setSingleStep(5);
     slider->setPageStep(10);
     slider->setValue(initial);
+    out = slider;
     QLabel* l = label;
     auto show = [l, title](int v) { l->setText(QString("%1: %2%").arg(title).arg(v)); };
     show(slider->value());
@@ -404,9 +409,20 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
     vbox->addLayout(row);
   };
   add_level("Mic level", controller_.micVolume(), mic_level_label_,
-            &ClientController::setMicVolume);
+            mic_slider_, &ClientController::setMicVolume);
   add_level("Speaker level", controller_.speakerVolume(), speaker_level_label_,
-            &ClientController::setSpeakerVolume);
+            speaker_slider_, &ClientController::setSpeakerVolume);
+  {
+    auto* hint = new QLabel(
+        "Tip: join an echo room (e.g. echo-test) to hear yourself ~2 s later "
+        "as others hear you; adjust, then Save.",
+        central);
+    hint->setWordWrap(true);
+    vbox->addWidget(hint);
+    auto* save = new QPushButton("Save levels and devices", central);
+    connect(save, &QPushButton::clicked, this, &MainWindow::saveLevels);
+    vbox->addWidget(save);
+  }
 
   vbox->addWidget(new QLabel("Microphone:", central));
   source_combo_ = new QComboBox(central);
@@ -440,7 +456,10 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   // Device selection.
   connect(&controller_, &ClientController::devicesEnumerated, this,
           [this](const QVariantList& sources, const QVariantList& sinks) {
-            auto fill = [](QComboBox* box, const QVariantList& devices) {
+            // Select the configured device (client.conf), not "Default".
+            auto fill = [](QComboBox* box, const QVariantList& devices,
+                           const QString& configured) {
+              QSignalBlocker block(box);
               box->clear();
               box->addItem("Default", QString());
               for (const auto& d : devices) {
@@ -448,9 +467,17 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
                 box->addItem(m.value("display").toString(),
                              m.value("name").toString());
               }
+              if (!configured.isEmpty()) {
+                int i = box->findData(configured);
+                if (i < 0) {
+                  box->addItem(configured + " (not found)", configured);
+                  i = box->count() - 1;
+                }
+                box->setCurrentIndex(i);
+              }
             };
-            fill(source_combo_, sources);
-            fill(sink_combo_, sinks);
+            fill(source_combo_, sources, controller_.audioSource());
+            fill(sink_combo_, sinks, controller_.audioSink());
           });
   auto deviceChanged = [this]() {
     controller_.setAudioDevice(source_combo_->currentData().toString(),
@@ -543,6 +570,23 @@ void MainWindow::onLeave() {
 }
 
 void MainWindow::onMute(bool) { updateMute(); }
+
+void MainWindow::saveLevels() {
+  const QString path = controller_.configFile();
+  if (path.isEmpty()) return;
+  std::string err;
+  const bool ok = conf::save_client_settings(
+      path.toStdString(),
+      {{"mic_volume", std::to_string(mic_slider_->value())},
+       {"speaker_volume", std::to_string(speaker_slider_->value())},
+       {"audio_source", source_combo_->currentData().toString().toStdString()},
+       {"audio_sink", sink_combo_->currentData().toString().toStdString()}},
+      err);
+  if (ok)
+    status_label_->setText("Saved to " + path);
+  else
+    QMessageBox::warning(this, "Save levels", QString::fromStdString(err));
+}
 
 void MainWindow::updateMute() {
   const bool muted =

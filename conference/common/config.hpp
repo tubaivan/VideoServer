@@ -73,6 +73,10 @@ struct ClientConfig {
 
   // Speaker playback level in percent (0-200, 100 = unchanged).
   int speaker_volume = 100;
+
+  // The client.conf in effect (set by configure_client; where the GUI's
+  // "Save" writes levels and devices). May not exist yet.
+  std::string config_file;
 };
 
 // Resolve a client credential path: `configured` if non-empty, otherwise

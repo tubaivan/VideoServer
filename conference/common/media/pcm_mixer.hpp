@@ -35,6 +35,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -44,6 +45,16 @@ namespace conf::media {
 
 class PcmMixer {
  public:
+  PcmMixer() = default;
+
+  // Echo (self-test) mode: instead of the mix-minus, each participant gets
+  // their own audio back after `delay_frames` frames (100 x 20 ms = 2 s);
+  // silence while muted. Participants do not hear each other.
+  explicit PcmMixer(bool echo, std::size_t delay_frames = 100)
+      : echo_(echo), echo_delay_frames_(delay_frames) {}
+
+  bool echo() const { return echo_; }
+
   // Register a participant's appsrc (the send target), keyed by `id`.
   void add_participant(const std::string& id, GstElement* appsrc);
 
@@ -70,7 +81,13 @@ class PcmMixer {
     std::vector<std::int16_t> latest;
     bool has_data = false;
     bool muted = false;
+    std::deque<std::vector<std::int16_t>> echo_queue;  // echo mode only
   };
+
+  void echo_frame(Participant& p, const std::int16_t* pcm, std::size_t n);
+
+  bool echo_ = false;
+  std::size_t echo_delay_frames_ = 100;
 
   mutable std::mutex mutex_;
   std::map<std::string, Participant> participants_;

@@ -30,7 +30,9 @@ constexpr auto kMixPeriod = std::chrono::milliseconds(20);
 
 void PcmMixer::add_participant(const std::string& id, GstElement* appsrc) {
   std::lock_guard<std::mutex> lk(mutex_);
-  participants_[id] = Participant{appsrc, {}, false};
+  Participant p;
+  p.appsrc = appsrc;
+  participants_[id] = std::move(p);
 }
 
 void PcmMixer::remove_participant(const std::string& id) {
@@ -62,6 +64,12 @@ void PcmMixer::on_pcm(const std::string& id, GstSample* sample) {
   std::size_t n = map.size / 2;
   GstClockTime pts = GST_BUFFER_PTS(buf);
 
+  if (echo_) {
+    echo_frame(it->second, pcm, n);
+    gst_buffer_unmap(buf, &map);
+    return;
+  }
+
   // Store this participant's latest frame.
   Participant& p = it->second;
   p.latest.assign(pcm, pcm + n);
@@ -79,6 +87,36 @@ void PcmMixer::on_pcm(const std::string& id, GstSample* sample) {
   emitted_ = true;
 
   emit_mixes(n, pts);
+}
+
+void PcmMixer::echo_frame(Participant& p, const std::int16_t* pcm,
+                          std::size_t n) {
+  // Queue this frame (silence while muted); once the queue holds the delay,
+  // send the oldest frame back to the same participant. One frame in, one
+  // out, so the delay stays constant.
+  if (p.muted)
+    p.echo_queue.emplace_back(n, 0);
+  else
+    p.echo_queue.emplace_back(pcm, pcm + n);
+  // Until the delay has filled, send silence so the stream flows from the
+  // start (the send chain needs steady data).
+  if (p.echo_queue.size() <= echo_delay_frames_) {
+    GstBuffer* out = gst_buffer_new_allocate(nullptr, n * 2, nullptr);
+    gst_buffer_memset(out, 0, 0, n * 2);
+    GST_BUFFER_PTS(out) = GST_CLOCK_TIME_NONE;
+    if (n > 0) GST_BUFFER_DURATION(out) = n * GST_SECOND / 48000;
+    gst_app_src_push_buffer(GST_APP_SRC(p.appsrc), out);
+    return;
+  }
+  while (p.echo_queue.size() > echo_delay_frames_) {
+    const std::vector<std::int16_t>& f = p.echo_queue.front();
+    GstBuffer* out = gst_buffer_new_allocate(nullptr, f.size() * 2, nullptr);
+    gst_buffer_fill(out, 0, f.data(), f.size() * 2);
+    GST_BUFFER_PTS(out) = GST_CLOCK_TIME_NONE;  // recipient appsrc stamps it
+    if (!f.empty()) GST_BUFFER_DURATION(out) = f.size() * GST_SECOND / 48000;
+    gst_app_src_push_buffer(GST_APP_SRC(p.appsrc), out);
+    p.echo_queue.pop_front();
+  }
 }
 
 void PcmMixer::emit_mixes(std::size_t n, GstClockTime pts) {

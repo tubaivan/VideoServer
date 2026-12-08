@@ -51,7 +51,7 @@ Usage:
   conference-admin <db> client set-network <client> <network>
   conference-admin <db> client set-cert <client> <client.crt | pin>
   conference-admin <db> client remove <client>
-  conference-admin <db> room add <name> [capacity]
+  conference-admin <db> room add <name> [capacity] [--echo]
   conference-admin <db> room list
   conference-admin <db> room set-enabled <name> <0|1>
 
@@ -63,6 +63,9 @@ certificate (scripts/gen_client_cert.sh).
 <client> is the id shown by 'client list', the client's certificate file, or
 its pin. The server stores no client names: each participant's display name
 comes from its own client.conf ('name = ...').
+
+An --echo room plays each participant's own audio back after ~2 s: join it to
+check your microphone, levels and speakers through the real server path.
 )";
 
 [[noreturn]] void fail(const std::string& msg) {
@@ -274,22 +277,27 @@ void cmd_client_remove(SqliteDb& db, const std::string& client) {
   std::cout << "removed client " << id << "\n";
 }
 
-void cmd_room_add(SqliteDb& db, const std::string& name, int capacity) {
+void cmd_room_add(SqliteDb& db, const std::string& name, int capacity,
+                  bool echo) {
   if (name.empty()) fail("room name must not be empty");
   if (capacity <= 0) fail("capacity must be > 0");
-  Statement st(db, "INSERT INTO rooms (name, capacity) VALUES (?1, ?2);");
+  Statement st(db,
+               "INSERT INTO rooms (name, capacity, kind) VALUES (?1, ?2, ?3);");
   st.bind(1, name);
   st.bind(2, capacity);
+  st.bind(3, echo ? "echo" : "conference");
   st.exec();
-  std::cout << "added room " << name << "\n";
+  std::cout << "added " << (echo ? "echo " : "") << "room " << name << "\n";
 }
 
 void cmd_room_list(SqliteDb& db) {
-  Statement st(db, "SELECT id, name, enabled, capacity FROM rooms ORDER BY id;");
+  Statement st(db, "SELECT id, name, enabled, capacity, kind FROM rooms "
+                   "ORDER BY id;");
   while (st.step()) {
     std::cout << st.column_int(0) << "\t" << st.column_text(1) << "\t"
               << (st.column_int(2) ? "enabled " : "disabled") << "\t"
-              << "cap " << st.column_int(3) << "\n";
+              << "cap " << st.column_int(3) << "\t" << st.column_text(4)
+              << "\n";
   }
 }
 
@@ -384,8 +392,20 @@ int main(int argc, char** argv) {
       require_args(a, 3, "room subcommand");
       if (a[2] == "add") {
         require_args(a, 4, "name");
-        int cap = (a.size() >= 5) ? std::stoi(a[4]) : 20;
-        cmd_room_add(db, a[3], cap);
+        bool echo = false;
+        int cap = 20;
+        for (std::size_t i = 4; i < a.size(); ++i) {
+          if (a[i] == "--echo") {
+            echo = true;
+          } else {
+            try {
+              cap = std::stoi(a[i]);
+            } catch (const std::exception&) {
+              fail("invalid capacity: " + a[i]);
+            }
+          }
+        }
+        cmd_room_add(db, a[3], cap, echo);
       } else if (a[2] == "list") {
         cmd_room_list(db);
       } else if (a[2] == "set-enabled") {

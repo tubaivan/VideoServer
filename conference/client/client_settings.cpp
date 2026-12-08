@@ -21,6 +21,7 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -150,6 +151,65 @@ bool load_client_config_file(const std::string& path, bool must_exist,
   return true;
 }
 
+bool save_client_settings(
+    const std::string& path,
+    const std::vector<std::pair<std::string, std::string>>& values,
+    std::string& error) {
+  for (const auto& [k, v] : values) {
+    if (v.find_first_of("#\r\n") != std::string::npos) {
+      error = "invalid value for " + k + ": " + v;
+      return false;
+    }
+  }
+  std::vector<std::string> lines;
+  {
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+  }
+  std::vector<bool> done(values.size(), false);
+  for (auto& line : lines) {
+    std::string body = line;
+    if (std::size_t hash = body.find('#'); hash != std::string::npos)
+      body.erase(hash);
+    std::size_t eq = body.find('=');
+    if (eq == std::string::npos) continue;
+    const std::string key = trim(body.substr(0, eq));
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (key == values[i].first) {
+        line = values[i].first + " = " + values[i].second;
+        done[i] = true;
+      }
+    }
+  }
+  for (std::size_t i = 0; i < values.size(); ++i)
+    if (!done[i]) lines.push_back(values[i].first + " = " + values[i].second);
+
+  std::error_code ec;
+  const std::filesystem::path p(path);
+  if (p.has_parent_path())
+    std::filesystem::create_directories(p.parent_path(), ec);
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out) {
+      error = "cannot write " + tmp;
+      return false;
+    }
+    for (const auto& l : lines) out << l << "\n";
+    if (!out) {
+      error = "write failed: " + tmp;
+      return false;
+    }
+  }
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    error = "cannot replace " + path + ": " + ec.message();
+    return false;
+  }
+  return true;
+}
+
 std::string format_client_config(const ClientConfig& cfg) {
   std::ostringstream o;
   o << "server_ip    = " << cfg.server_vpn_ip << "\n"
@@ -238,6 +298,7 @@ int configure_client(const std::vector<std::string>& args, ClientConfig& cfg,
     message = "error: " + err + "\n";
     return 2;
   }
+  cfg.config_file = config_path;
   if (server_ip) cfg.server_vpn_ip = *server_ip;
   if (port) cfg.control_port = *port;
 

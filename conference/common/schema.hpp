@@ -33,7 +33,9 @@ namespace conf {
 //            identity by client-certificate SPKI pin, allowed source network.
 // Version 3: clients(network, cert_pin UNIQUE, enabled) — no name; display
 //            names come from each client's own configuration (hello).
-inline constexpr int kSchemaVersion = 3;
+// Version 4: rooms.kind ('conference' | 'echo'): an echo room plays each
+//            participant's own audio back after a delay (level/device test).
+inline constexpr int kSchemaVersion = 4;
 
 // Highest applied version, or 0 if schema_version is missing or empty.
 int schema_version(SqliteDb& db);

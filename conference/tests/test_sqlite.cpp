@@ -179,7 +179,7 @@ int main() {
     )sql");
     db.exec(schema);  // what `conference-admin init` does on an old database
     CHECK_EQ(schema_version(db), 1);
-    CHECK_EQ(migrate(db), 2);
+    CHECK_EQ(migrate(db), 3);
     CHECK_EQ(schema_version(db), kSchemaVersion);
     CHECK_EQ(migrate(db), 0);
 
@@ -238,7 +238,7 @@ int main() {
     db.exec("INSERT INTO room_members (room_id, client_id) VALUES (1, 7);");
     db.exec(schema);
     CHECK_EQ(schema_version(db), 2);
-    CHECK_EQ(migrate(db), 1);
+    CHECK_EQ(migrate(db), 2);
     CHECK_EQ(schema_version(db), kSchemaVersion);
 
     Statement st(db, "SELECT id, network, cert_pin, enabled FROM clients "

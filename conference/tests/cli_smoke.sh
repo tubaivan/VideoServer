@@ -74,6 +74,7 @@ OLD="$(mktemp -u /tmp/conf-smoke-old-XXXXXX.db)"
 trap 'rm -f "$DB" "$DB-wal" "$DB-shm" "$OLD" "$OLD-wal" "$OLD-shm"' EXIT
 sqlite3 "$OLD" "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
   CREATE TABLE clients (id INTEGER PRIMARY KEY, ip TEXT NOT NULL UNIQUE, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);
+  CREATE TABLE rooms (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1, capacity INTEGER NOT NULL DEFAULT 20);
   INSERT INTO schema_version (version) VALUES (1);
   INSERT INTO clients (ip, name) VALUES ('10.10.0.10', 'alice');" 2>/dev/null || OLD=""
 if [ -n "$OLD" ]; then
@@ -85,6 +86,15 @@ if [ -n "$OLD" ]; then
   "$BIN" "$OLD" client list | grep -q $'^1\t10.10.0.10/32\t' || {
     echo "FAIL: migration did not convert ip to network"; exit 1; }
 fi
+
+# rooms: conference (default) and echo
+"$BIN" "$DB" room add general 20 >/dev/null
+"$BIN" "$DB" room add echo-test 5 --echo >/dev/null
+"$BIN" "$DB" room list | grep -q $'echo-test\tenabled \tcap 5\techo' || {
+  echo "FAIL: echo room not stored"; exit 1; }
+"$BIN" "$DB" room list | grep -q $'general\tenabled \tcap 20\tconference' || {
+  echo "FAIL: conference room kind"; exit 1; }
+expect_fail "bad capacity accepted" room add x abc
 
 # typed config validation
 "$BIN" "$DB" config set control_port 9443 >/dev/null

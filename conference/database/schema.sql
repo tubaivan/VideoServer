@@ -15,7 +15,7 @@
 -- You should have received a copy of the GNU General Public License along with
 -- VideoServer. If not, see <https://www.gnu.org/licenses/>.
 
--- Internal Conference — current schema (version 3; see common/schema.hpp).
+-- Internal Conference — current schema (version 4; see common/schema.hpp).
 -- Matches the proposed tables in architecture.md "Persistent configuration".
 PRAGMA foreign_keys = ON;
 
@@ -50,12 +50,15 @@ CREATE TABLE IF NOT EXISTS clients (
   enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
 );
 
--- Conference rooms.
+-- Conference rooms. kind 'echo': each participant hears only their own
+-- audio, played back after ~2 s (microphone / level / speaker self-test).
 CREATE TABLE IF NOT EXISTS rooms (
   id       INTEGER PRIMARY KEY,
   name     TEXT NOT NULL UNIQUE,
   enabled  INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  capacity INTEGER NOT NULL DEFAULT 20 CHECK (capacity > 0)
+  capacity INTEGER NOT NULL DEFAULT 20 CHECK (capacity > 0),
+  kind     TEXT NOT NULL DEFAULT 'conference'
+           CHECK (kind IN ('conference', 'echo'))
 );
 
 -- Optional per-room ACL. Empty table means "enabled clients may join any room".
@@ -69,4 +72,4 @@ CREATE TABLE IF NOT EXISTS room_members (
 -- already has a schema_version row, so nothing is recorded here and
 -- conference-admin's migrate step upgrades it (common/schema.cpp).
 INSERT INTO schema_version (version)
-  SELECT 3 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+  SELECT 4 WHERE NOT EXISTS (SELECT 1 FROM schema_version);

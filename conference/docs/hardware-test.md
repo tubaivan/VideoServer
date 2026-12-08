@@ -67,8 +67,15 @@ $ADMIN "$DB" config set cert_path $PWD/certs/server.crt
 $ADMIN "$DB" config set key_path  $PWD/certs/server.key
 $ADMIN "$DB" client add 192.168.0.0/24 certs/clients/alice.crt
 $ADMIN "$DB" room add general 20
+$ADMIN "$DB" room add echo-test 10 --echo   # self-test room
 $ADMIN "$DB" client list
 ```
+
+An `--echo` room plays each participant's own audio back after ~2 s (they do
+not hear each other): join it, speak, and listen to yourself as others hear
+you; adjust the Mic / Speaker level sliders, then "Save levels and devices"
+(writes `mic_volume`, `speaker_volume`, `audio_source`, `audio_sink` to
+`client.conf`). Existing databases get the room kind with `migrate`.
 
 `client add <network> <client.crt | pin>` — a client is a certificate plus the
 networks it may connect from. `<network>` is CIDR (`192.168.0.0/24`,

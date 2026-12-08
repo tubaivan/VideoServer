@@ -25,14 +25,21 @@ namespace conf {
 void RoomManager::load_rooms(SqliteDb& db) {
   std::lock_guard<std::mutex> lk(mutex_);
   rooms_.clear();
-  Statement st(db, "SELECT name, enabled, capacity FROM rooms;");
+  Statement st(db, "SELECT name, enabled, capacity, kind FROM rooms;");
   while (st.step()) {
     Room r;
     r.name = st.column_text(0);
     r.enabled = st.column_int(1) != 0;
     r.capacity = st.column_int(2);
+    r.echo = st.column_text(3) == "echo";
     rooms_[r.name] = std::move(r);
   }
+}
+
+bool RoomManager::is_echo_room(const std::string& room_name) const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto it = rooms_.find(room_name);
+  return it != rooms_.end() && it->second.echo;
 }
 
 void RoomManager::register_participant(const std::string& id, std::string name,

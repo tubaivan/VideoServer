@@ -74,6 +74,15 @@ ALTER TABLE clients_v3 RENAME TO clients;
 INSERT INTO schema_version (version) VALUES (3);
 )sql";
 
+// 3 -> 4: room kind. 'echo' rooms play each participant's own audio back to
+// them after a short delay (a self-test of microphone, levels and speakers
+// through the real server path).
+constexpr const char* kMigration4 = R"sql(
+ALTER TABLE rooms ADD COLUMN kind TEXT NOT NULL DEFAULT 'conference'
+  CHECK (kind IN ('conference', 'echo'));
+INSERT INTO schema_version (version) VALUES (4);
+)sql";
+
 void apply(SqliteDb& db, int to, const char* sql) {
   db.exec("PRAGMA foreign_keys = OFF;");
   try {
@@ -117,6 +126,10 @@ int migrate(SqliteDb& db) {
   }
   if (v < 3) {
     apply(db, 3, kMigration3);
+    ++applied;
+  }
+  if (v < 4) {
+    apply(db, 4, kMigration4);
     ++applied;
   }
   return applied;

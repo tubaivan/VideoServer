@@ -42,6 +42,7 @@ class QListWidget;
 class QPushButton;
 class QCheckBox;
 class QComboBox;
+class QSlider;
 
 namespace conf_gui {
 
@@ -65,6 +66,10 @@ class ClientController : public QObject {
   // Initial microphone level in percent (client.conf mic_volume).
   int micVolume() const { return cfg_.mic_volume; }
   int speakerVolume() const { return cfg_.speaker_volume; }
+  // Configured devices (client.conf audio_source / audio_sink).
+  QString audioSource() const { return QString::fromStdString(cfg_.audio_source); }
+  QString audioSink() const { return QString::fromStdString(cfg_.audio_sink); }
+  QString configFile() const { return QString::fromStdString(cfg_.config_file); }
 
  public slots:
   void joinRoom(const QString& room);
@@ -121,6 +126,8 @@ class MainWindow : public QMainWindow {
   void onTalkReleased();
   // Effective mute = (Mute checked || push-to-talk mode) && not holding PTT.
   void updateMute();
+  // Write levels + selected devices to client.conf.
+  void saveLevels();
 
  private:
   void rebuildParticipants(const QVariantList& participants);
@@ -133,6 +140,8 @@ class MainWindow : public QMainWindow {
   QCheckBox* ptt_mode_check_ = nullptr;
   QLabel* mic_level_label_ = nullptr;
   QLabel* speaker_level_label_ = nullptr;
+  QSlider* mic_slider_ = nullptr;
+  QSlider* speaker_slider_ = nullptr;
   QPushButton* connect_button_ = nullptr;
   QPushButton* join_button_ = nullptr;
   QPushButton* leave_button_ = nullptr;

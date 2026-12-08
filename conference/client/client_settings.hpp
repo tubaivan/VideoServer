@@ -57,6 +57,14 @@ std::string default_client_config_path();
 bool load_client_config_file(const std::string& path, bool must_exist,
                              ClientConfig& cfg, std::string& error);
 
+// Set `values` (key -> value) in the config file at `path`, keeping every
+// other line (comments, other keys) as is: an existing "key = ..." line is
+// replaced, a missing key is appended. Creates the file (and its directory)
+// if needed. Values are written verbatim (no '#' or newlines allowed).
+bool save_client_settings(const std::string& path,
+                          const std::vector<std::pair<std::string, std::string>>& values,
+                          std::string& error);
+
 // Human-readable dump of the effective configuration (for --print-config).
 std::string format_client_config(const ClientConfig& cfg);
 

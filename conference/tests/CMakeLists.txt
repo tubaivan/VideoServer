@@ -58,6 +58,9 @@ target_link_libraries(test_webrtc_peer PRIVATE conference-common)
 add_executable(test_mixminus test_mixminus.cpp)
 target_link_libraries(test_mixminus PRIVATE conference-common)
 
+add_executable(test_echo_mixer test_echo_mixer.cpp)
+target_link_libraries(test_echo_mixer PRIVATE conference-common)
+
 # Manual measurement tool (not a test): run `build/tests/measure_media N`.
 add_executable(measure_media measure_media.cpp)
 target_link_libraries(measure_media PRIVATE conference-common)
@@ -140,6 +143,7 @@ add_test(NAME net COMMAND test_net)
 add_test(NAME webrtc_peer COMMAND test_webrtc_peer)
 add_test(NAME dtls_policy COMMAND test_dtls_policy)
 add_test(NAME mixminus COMMAND test_mixminus)
+add_test(NAME echo_mixer COMMAND test_echo_mixer)
 add_test(NAME server_client COMMAND test_server_client)
 add_test(NAME server_client_media COMMAND test_server_client_media)
 add_test(NAME rooms COMMAND test_rooms)

@@ -228,6 +228,18 @@ take `<client>` = id, certificate file or pin; `client add <network> <crt|pin>`.
 Migration 2 -> 3 keeps ids (so `room_members` is untouched) and
 `conference-admin migrate` prints the old id -> name mapping first.
 
+**Schema version 4 — echo rooms (2026-12-08).** `rooms.kind` is
+`'conference'` (mix-minus) or `'echo'`: the mixer sends each participant only
+their own audio, delayed 100 frames (2 s), silence during warm-up and while
+muted. It lets a user check microphone, levels and speakers through the real
+server path. `room add <name> [cap] --echo`.
+
+**Mixer timestamps (2026-12-08).** Mixed buffers are pushed without a PTS; the
+recipient's appsrc (`do-timestamp`) stamps them. Copying the PTS of the frame
+that triggered the round mixed time origins of different participants'
+pipelines (each starts at its join), so playback lagged or dropped by the
+difference in join times (observed: ~1 minute).
+
 **Client side.** The client connects from any local address (no
 `CONF_CLIENT_LOCAL_IP`; the kernel picks the interface by route), so it works
 from the server's LAN as well as over the VPN. Runtime settings come from

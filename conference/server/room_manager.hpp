@@ -91,11 +91,16 @@ class RoomManager {
   // The participant id currently presenting in `room_name` (empty if none).
   std::string presenter(const std::string& room_name) const;
 
+  // True for an echo (self-test) room: each participant hears only their own
+  // audio, delayed.
+  bool is_echo_room(const std::string& room_name) const;
+
  private:
   struct Room {
     std::string name;
     int capacity = 0;
     bool enabled = true;
+    bool echo = false;  // rooms.kind = 'echo' 
     std::vector<std::string> participants;  // participant ids, in join order
     std::string presenter;                  // participant id holding the lease
   };

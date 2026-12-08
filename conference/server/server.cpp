@@ -245,7 +245,7 @@ std::shared_ptr<media::PcmMixer> ConferenceServer::get_mixer(
     const std::string& room) {
   std::lock_guard<std::mutex> lk(mixers_mutex_);
   auto& m = mixers_[room];
-  if (!m) m = std::make_shared<media::PcmMixer>();
+  if (!m) m = std::make_shared<media::PcmMixer>(room_manager_.is_echo_room(room));
   return m;
 }
 

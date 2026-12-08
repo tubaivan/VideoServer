@@ -94,6 +94,39 @@ int main() {
     CHECK_EQ(c.server_spki_sha256, std::string(64, 'a'));  // untouched
   }
 
+  // save_client_settings: replaces existing keys in place, keeps comments and
+  // other keys, appends missing ones; the result loads back.
+  {
+    write_conf("save.conf",
+               "# my settings\n"
+               "server_ip = 10.10.0.5\n"
+               "mic_volume = 100   # old\n");
+    std::string err;
+    CHECK(save_client_settings(abs_dir + "/save.conf",
+                               {{"mic_volume", "65"},
+                                {"speaker_volume", "120"},
+                                {"audio_sink", ""}},
+                               err));
+    ClientConfig c = compiled_defaults();
+    CHECK(load_client_config_file(abs_dir + "/save.conf", true, c, err));
+    CHECK_EQ(c.server_vpn_ip, "10.10.0.5");
+    CHECK_EQ(c.mic_volume, 65);
+    CHECK_EQ(c.speaker_volume, 120);
+    std::ifstream in(abs_dir + "/save.conf");
+    std::string first;
+    std::getline(in, first);
+    CHECK_EQ(first, "# my settings");
+    // A new file (and directory) is created.
+    CHECK(save_client_settings(abs_dir + "/sub/new.conf", {{"mic_volume", "80"}},
+                               err));
+    c = compiled_defaults();
+    CHECK(load_client_config_file(abs_dir + "/sub/new.conf", true, c, err));
+    CHECK_EQ(c.mic_volume, 80);
+    // Values that would break the file are refused.
+    CHECK(!save_client_settings(abs_dir + "/save.conf",
+                                {{"audio_sink", "x # y"}}, err));
+  }
+
   // mic_volume out of range is an error.
   {
     write_conf("vol.conf", "mic_volume = 250\n");
