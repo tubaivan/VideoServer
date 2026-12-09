@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 
@@ -203,6 +204,243 @@ void WebRtcPeer::enable_video_receive(VideoBufferFn fn) {
   rt_.invoke([this, fn = std::move(fn)]() mutable {
     on_video_buffer_ = std::move(fn);
   });
+}
+
+// --- video channels -----------------------------------------------------------
+
+namespace {
+
+// Per-appsink user data for a video channel: the peer (weak) + its callback.
+struct ChannelSink {
+  std::weak_ptr<WebRtcPeer> self;
+  WebRtcPeer::VideoBufferFn fn;
+};
+void free_channel_sink(gpointer d, GClosure*) {
+  delete static_cast<ChannelSink*>(d);
+}
+
+int vp8_bitrate(int w, int h, int fps) {
+  // ~1/12 bit per pixel per frame: 640x360@20 ~ 384 kbps, 1280x720@10 ~ 768.
+  long long b = static_cast<long long>(w) * h * fps / 12;
+  if (b < 100000) b = 100000;
+  if (b > 4000000) b = 4000000;
+  return static_cast<int>(b);
+}
+
+}  // namespace
+
+void WebRtcPeer::add_video_sender(int mline, int width, int height, int fps) {
+  rt_.invoke([this, mline, width, height, fps] {
+    VideoSender& vs = video_senders_[mline];
+    vs.width = width;
+    vs.height = height;
+    vs.fps = fps;
+    build_video_sender(mline, vs);  // offerer: now, in m-line order
+  });
+}
+
+void WebRtcPeer::attach_video_sender(int mline, int width, int height,
+                                     int fps) {
+  rt_.invoke([this, mline, width, height, fps] {
+    VideoSender& vs = video_senders_[mline];
+    vs.width = width;
+    vs.height = height;
+    vs.fps = fps;
+    // Built in s_on_remote_set, once the offer has created the transceiver
+    // of that m-line (requesting "sink_N" earlier would create a new one that
+    // the answer then maps to the first free video m-line).
+    if (remote_set_ && is_answerer_) build_video_sender(mline, vs);
+  });
+}
+
+void WebRtcPeer::set_video_source(int mline, const std::string& source) {
+  rt_.invoke([this, mline, source] {
+    auto it = video_senders_.find(mline);
+    if (it == video_senders_.end()) return;
+    it->second.source = source;
+    if (it->second.built) apply_video_source(it->second);
+  });
+}
+
+void WebRtcPeer::add_video_receive_channel(int mline, VideoBufferFn fn) {
+  rt_.invoke([this, mline, fn = std::move(fn)]() mutable {
+    video_receivers_[mline] = std::move(fn);
+    GstCaps* caps = gst_caps_new_simple(
+        "application/x-rtp", "media", G_TYPE_STRING, "video", "encoding-name",
+        G_TYPE_STRING, "VP8", "payload", G_TYPE_INT, kVideoPtBase + mline,
+        "clock-rate", G_TYPE_INT, 90000, nullptr);
+    GstWebRTCRTPTransceiver* trans = nullptr;
+    g_signal_emit_by_name(webrtc_, "add-transceiver",
+                          GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY, caps,
+                          &trans);
+    gst_caps_unref(caps);
+    if (trans) gst_object_unref(trans);
+  });
+}
+
+void WebRtcPeer::set_video_receiver(int mline, VideoBufferFn fn) {
+  rt_.invoke([this, mline, fn = std::move(fn)]() mutable {
+    video_receivers_[mline] = std::move(fn);
+  });
+}
+
+// videoconvert ! videoscale ! videorate ! I420 WxH@fps (aspect kept, borders
+// added). Returns the first element; `out` gets all of them, in order.
+GstElement* WebRtcPeer::make_normalizer(const VideoSender& vs,
+                                        std::vector<GstElement*>& out) {
+  GstElement* conv = gst_element_factory_make("videoconvert", nullptr);
+  GstElement* scale = gst_element_factory_make("videoscale", nullptr);
+  GstElement* rate = gst_element_factory_make("videorate", nullptr);
+  GstElement* capf = gst_element_factory_make("capsfilter", nullptr);
+  if (!conv || !scale || !rate || !capf) return nullptr;
+  g_object_set(scale, "add-borders", TRUE, nullptr);
+  GstCaps* caps = gst_caps_new_simple(
+      "video/x-raw", "format", G_TYPE_STRING, "I420", "width", G_TYPE_INT,
+      vs.width, "height", G_TYPE_INT, vs.height, "framerate",
+      GST_TYPE_FRACTION, vs.fps, 1, "pixel-aspect-ratio", GST_TYPE_FRACTION, 1,
+      1, nullptr);
+  g_object_set(capf, "caps", caps, nullptr);
+  gst_caps_unref(caps);
+  out = {conv, scale, rate, capf};
+  return conv;
+}
+
+void WebRtcPeer::build_video_sender(int mline, VideoSender& vs) {
+  if (vs.built) return;
+  // Placeholder: black, live, normalized to the stream format.
+  GstElement* black = gst_element_factory_make("videotestsrc", nullptr);
+  GstElement* selector = gst_element_factory_make("input-selector", nullptr);
+  GstElement* enc = gst_element_factory_make("vp8enc", nullptr);
+  GstElement* pay = gst_element_factory_make("rtpvp8pay", nullptr);
+  std::vector<GstElement*> norm;
+  GstElement* norm_head = make_normalizer(vs, norm);
+  if (!black || !selector || !enc || !pay || !norm_head) {
+    g_printerr("webrtc_peer: cannot create video sender (VP8 plugins?)\n");
+    return;
+  }
+  gst_util_set_object_arg(G_OBJECT(black), "pattern", "black");
+  g_object_set(black, "is-live", TRUE, nullptr);
+  // Live sources must not wait for each other at the selector.
+  g_object_set(selector, "sync-streams", FALSE, nullptr);
+
+  // Real-time VP8: constant bitrate, keyframe every 2 s (new viewers and
+  // packet loss recover quickly), error resilient.
+  g_object_set(enc, "deadline", G_GINT64_CONSTANT(1), "cpu-used", 8,
+               "target-bitrate", vp8_bitrate(vs.width, vs.height, vs.fps),
+               "keyframe-max-dist", vs.fps * 2, "threads", 2, nullptr);
+  gst_util_set_object_arg(G_OBJECT(enc), "end-usage", "cbr");
+  gst_util_set_object_arg(G_OBJECT(enc), "error-resilient", "default");
+  g_object_set(pay, "pt", kVideoPtBase + mline, nullptr);
+  gst_util_set_object_arg(G_OBJECT(pay), "picture-id-mode", "15-bit");
+
+  gst_bin_add_many(GST_BIN(pipeline_), black, selector, enc, pay, nullptr);
+  for (GstElement* e : norm) gst_bin_add(GST_BIN(pipeline_), e);
+  gst_element_link(black, norm.front());
+  for (std::size_t i = 0; i + 1 < norm.size(); ++i)
+    gst_element_link(norm[i], norm[i + 1]);
+  vs.placeholder_pad = gst_element_request_pad_simple(selector, "sink_%u");
+  GstPad* nsrc = gst_element_get_static_pad(norm.back(), "src");
+  gst_pad_link(nsrc, vs.placeholder_pad);
+  gst_object_unref(nsrc);
+  g_object_set(selector, "active-pad", vs.placeholder_pad, nullptr);
+  gst_element_link_many(selector, enc, pay, nullptr);
+
+  // Answerer: the offer created this m-line's transceiver as recvonly, and
+  // webrtcbin refuses a send pad for a recvonly transceiver. Make it
+  // sendonly first.
+  if (is_answerer_) {
+    GArray* all = nullptr;
+    g_signal_emit_by_name(webrtc_, "get-transceivers", &all);
+    for (guint i = 0; all && i < all->len; ++i) {
+      auto* t = g_array_index(all, GstWebRTCRTPTransceiver*, i);
+      guint idx = G_MAXUINT;
+      g_object_get(t, "mlineindex", &idx, nullptr);
+      if (static_cast<int>(idx) == mline)
+        g_object_set(t, "direction",
+                     GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY, nullptr);
+    }
+    if (all) g_array_unref(all);
+  }
+
+  // The send pad of exactly this m-line.
+  const std::string pad_name = "sink_" + std::to_string(mline);
+  GstPad* wsink = gst_element_request_pad_simple(webrtc_, pad_name.c_str());
+  GstPad* psrc = gst_element_get_static_pad(pay, "src");
+  if (!wsink || gst_pad_link(psrc, wsink) != GST_PAD_LINK_OK)
+    g_printerr("webrtc_peer: cannot link video sender to %s\n",
+               pad_name.c_str());
+  gst_object_unref(psrc);
+  if (wsink) {
+    GstWebRTCRTPTransceiver* trans = nullptr;
+    g_object_get(wsink, "transceiver", &trans, nullptr);
+    if (trans) {
+      // Send only: what we receive comes on other m-lines.
+      g_object_set(trans, "direction",
+                   GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY, nullptr);
+      gst_object_unref(trans);
+    }
+    gst_object_unref(wsink);
+  }
+
+  for (GstElement* e : {black, selector, enc, pay})
+    gst_element_sync_state_with_parent(e);
+  for (GstElement* e : norm) gst_element_sync_state_with_parent(e);
+  vs.selector = selector;
+  vs.built = true;
+  if (!vs.source.empty()) apply_video_source(vs);
+}
+
+void WebRtcPeer::remove_source_branch(VideoSender& vs) {
+  if (vs.source_branch.empty()) return;
+  g_object_set(vs.selector, "active-pad", vs.placeholder_pad, nullptr);
+  // Stop the live source first (no more pushes), then unlink and drop all.
+  for (GstElement* e : vs.source_branch) gst_element_set_state(e, GST_STATE_NULL);
+  GstPad* last_src =
+      gst_element_get_static_pad(vs.source_branch.back(), "src");
+  if (last_src && vs.source_pad) gst_pad_unlink(last_src, vs.source_pad);
+  if (last_src) gst_object_unref(last_src);
+  for (GstElement* e : vs.source_branch) gst_bin_remove(GST_BIN(pipeline_), e);
+  vs.source_branch.clear();
+  if (vs.source_pad) {
+    gst_element_release_request_pad(vs.selector, vs.source_pad);
+    gst_object_unref(vs.source_pad);
+    vs.source_pad = nullptr;
+  }
+}
+
+void WebRtcPeer::apply_video_source(VideoSender& vs) {
+  remove_source_branch(vs);
+  if (vs.source.empty()) return;  // placeholder
+
+  GstElement* src = nullptr;
+  if (vs.source == "screen") {
+    src = gst_element_factory_make("ximagesrc", nullptr);
+    if (src) g_object_set(src, "use-damage", FALSE, "show-pointer", TRUE, nullptr);
+  } else {
+    src = gst_element_factory_make("videotestsrc", nullptr);
+    if (src) {
+      gst_util_set_object_arg(G_OBJECT(src), "pattern", "smpte");
+      g_object_set(src, "is-live", TRUE, nullptr);
+    }
+  }
+  std::vector<GstElement*> norm;
+  if (!src || !make_normalizer(vs, norm)) {
+    g_printerr("webrtc_peer: cannot create video source '%s'\n",
+               vs.source.c_str());
+    if (src) gst_object_unref(src);
+    return;
+  }
+  vs.source_branch.push_back(src);
+  vs.source_branch.insert(vs.source_branch.end(), norm.begin(), norm.end());
+  for (GstElement* e : vs.source_branch) gst_bin_add(GST_BIN(pipeline_), e);
+  for (std::size_t i = 0; i + 1 < vs.source_branch.size(); ++i)
+    gst_element_link(vs.source_branch[i], vs.source_branch[i + 1]);
+  vs.source_pad = gst_element_request_pad_simple(vs.selector, "sink_%u");
+  GstPad* last = gst_element_get_static_pad(vs.source_branch.back(), "src");
+  gst_pad_link(last, vs.source_pad);
+  gst_object_unref(last);
+  for (GstElement* e : vs.source_branch) gst_element_sync_state_with_parent(e);
+  g_object_set(vs.selector, "active-pad", vs.source_pad, nullptr);
 }
 
 void WebRtcPeer::set_on_rtp_pad(RtpPadFn fn) {
@@ -509,7 +747,22 @@ void WebRtcPeer::do_on_pad_added(GstPad* pad) {
   if (media && g_strcmp0(media, "audio") == 0) {
     do_on_audio_pad(pad);
   } else if (media && g_strcmp0(media, "video") == 0) {
-    do_on_video_pad(pad);
+    // A registered channel for this m-line gets its own decoder + callback.
+    GstWebRTCRTPTransceiver* trans = nullptr;
+    g_object_get(pad, "transceiver", &trans, nullptr);
+    guint mline = G_MAXUINT;
+    if (trans) {
+      g_object_get(trans, "mlineindex", &mline, nullptr);
+      gst_object_unref(trans);
+    }
+    if (std::getenv("CONF_MEDIA_DEBUG"))
+      g_printerr("webrtc_peer: incoming video pad %s m-line %u\n",
+                 GST_PAD_NAME(pad), mline);
+    auto it = video_receivers_.find(static_cast<int>(mline));
+    if (it != video_receivers_.end())
+      do_on_channel_video_pad(pad, it->second);
+    else
+      do_on_video_pad(pad);
   }
 }
 
@@ -653,6 +906,34 @@ void WebRtcPeer::do_on_video_pad(GstPad* pad) {
   }
 }
 
+void WebRtcPeer::do_on_channel_video_pad(GstPad* pad, VideoBufferFn fn) {
+  GstElement* depay = gst_element_factory_make("rtpvp8depay", nullptr);
+  GstElement* dec = gst_element_factory_make("vp8dec", nullptr);
+  GstElement* conv = gst_element_factory_make("videoconvert", nullptr);
+  GstElement* sink = gst_element_factory_make("appsink", nullptr);
+  if (!depay || !dec || !conv || !sink) {
+    g_printerr("webrtc_peer: failed to create video channel receive chain\n");
+    return;
+  }
+  GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING,
+                                      "I420", nullptr);
+  g_object_set(sink, "emit-signals", TRUE, "sync", FALSE, "caps", caps,
+               "max-buffers", 2, "drop", TRUE, nullptr);
+  gst_caps_unref(caps);
+  g_signal_connect_data(sink, "new-sample",
+                        G_CALLBACK(s_on_channel_video_sample),
+                        new ChannelSink{weak_from_this(), std::move(fn)},
+                        free_channel_sink, GConnectFlags(0));
+  gst_bin_add_many(GST_BIN(pipeline_), depay, dec, conv, sink, nullptr);
+  gst_element_link_many(depay, dec, conv, sink, nullptr);
+  GstPad* sinkpad = gst_element_get_static_pad(depay, "sink");
+  if (gst_pad_link(pad, sinkpad) != GST_PAD_LINK_OK)
+    g_printerr("webrtc_peer: failed to link incoming video channel\n");
+  gst_object_unref(sinkpad);
+  for (GstElement* e : {depay, dec, conv, sink})
+    gst_element_sync_state_with_parent(e);
+}
+
 /* --- static signal / promise handlers ------------------------------------ */
 
 void WebRtcPeer::s_on_negotiation_needed(GstElement*, gpointer data) {
@@ -737,6 +1018,10 @@ void WebRtcPeer::s_on_remote_set(GstPromise* promise, gpointer data) {
   self->flush_pending_ice();
 
   if (self->is_answerer_) {
+    // Attach our video senders to the offered m-lines before answering, so
+    // the answer sends on them.
+    for (auto& [mline, vs] : self->video_senders_)
+      self->build_video_sender(mline, vs);
     GstPromise* p = gst_promise_new_with_change_func(
         s_on_answer_created, make_weak(self.get()), free_weak);
     g_signal_emit_by_name(self->webrtc_, "create-answer", nullptr, p);
@@ -752,6 +1037,19 @@ GstFlowReturn WebRtcPeer::s_on_new_sample(GstElement* sink, gpointer data) {
       self->on_audio_buffer_(sample);
       gst_sample_unref(sample);
     }
+  }
+  return GST_FLOW_OK;
+}
+
+GstFlowReturn WebRtcPeer::s_on_channel_video_sample(GstElement* sink,
+                                                    gpointer data) {
+  auto* cs = static_cast<ChannelSink*>(data);
+  auto self = cs->self.lock();
+  if (!self) return GST_FLOW_OK;
+  GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
+  if (sample) {
+    if (cs->fn) cs->fn(sample);
+    gst_sample_unref(sample);
   }
   return GST_FLOW_OK;
 }

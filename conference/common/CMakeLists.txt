@@ -64,7 +64,8 @@ if(GST_WEBRTC_FOUND AND GST_SDP_FOUND)
     PkgConfig::GST_CORE
     PkgConfig::GST_APP
     PkgConfig::GST_WEBRTC
-    PkgConfig::GST_SDP)
+    PkgConfig::GST_SDP
+    PkgConfig::GST_VIDEO)
 endif()
 
 # Media-plane DTLS policy (no elliptic curves): every executable that links

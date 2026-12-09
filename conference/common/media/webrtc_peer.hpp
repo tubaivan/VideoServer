@@ -32,8 +32,10 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace conf::media {
 
@@ -118,6 +120,39 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   // decoded frame.
   void enable_video_receive(VideoBufferFn fn);
 
+  // --- Video channels --------------------------------------------------------
+  // A conference peer connection has a fixed m-line layout, negotiated once
+  // per room join (no renegotiation afterwards):
+  //   0 audio (both ways), 1 room view (server -> client),
+  //   2 screen (client -> server), 3 camera (client -> server, later).
+  // Each video m-line uses payload type kVideoPtBase + m-line.
+  static constexpr int kMlineRoomView = 1;
+  static constexpr int kMlineScreen = 2;
+  static constexpr int kMlineCamera = 3;
+  static constexpr int kVideoPtBase = 96;
+
+  // Send a switchable VP8 stream on m-line `mline`: a black placeholder until
+  // set_video_source() picks a real source, so the m-line is negotiated once
+  // and sources change without renegotiation.
+  // Offerer: add_video_sender(), in m-line order, before create_offer().
+  void add_video_sender(int mline, int width, int height, int fps);
+  // Answerer: attach_video_sender() before the offer arrives; the stream is
+  // attached to the offered m-line `mline` (which the offer must have as
+  // recvonly) when the offer is applied, before the answer is created.
+  void attach_video_sender(int mline, int width, int height, int fps);
+
+  // Select the source of the sender on `mline`: "" = placeholder (black),
+  // "screen" = X11 screen capture (ximagesrc), "test" = moving test pattern.
+  // Takes effect immediately; no renegotiation.
+  void set_video_source(int mline, const std::string& source);
+
+  // Offerer: add a receive-only VP8 m-line (the next one); `fn` gets every
+  // decoded frame (I420).
+  void add_video_receive_channel(int mline, VideoBufferFn fn);
+
+  // Answerer: decode what the remote sends on its m-line `mline` (I420).
+  void set_video_receiver(int mline, VideoBufferFn fn);
+
   // Register a callback for incoming RTP pads (SFU relay source). When set, the
   // peer exposes raw RTP instead of building a decode chain.
   void set_on_rtp_pad(RtpPadFn fn);
@@ -159,6 +194,22 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   void do_on_pad_added(GstPad* pad);
   void do_on_audio_pad(GstPad* pad);
   void do_on_video_pad(GstPad* pad);
+  void do_on_channel_video_pad(GstPad* pad, VideoBufferFn fn);
+
+  struct VideoSender {
+    int width = 0, height = 0, fps = 0;
+    bool built = false;
+    GstElement* selector = nullptr;
+    GstPad* placeholder_pad = nullptr;          // selector sink pad
+    GstPad* source_pad = nullptr;               // selector sink pad (live source)
+    std::vector<GstElement*> source_branch;     // elements of the live source
+    std::string source;                         // current / pending source
+  };
+  void build_video_sender(int mline, VideoSender& vs);
+  void apply_video_source(VideoSender& vs);
+  void remove_source_branch(VideoSender& vs);
+  GstElement* make_normalizer(const VideoSender& vs,
+                              std::vector<GstElement*>& out);
   void flush_pending_ice();
   void maybe_play();
 
@@ -170,6 +221,7 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   static void s_on_remote_set(GstPromise*, gpointer);
   static GstFlowReturn s_on_new_sample(GstElement*, gpointer);
   static GstFlowReturn s_on_new_video_sample(GstElement*, gpointer);
+  static GstFlowReturn s_on_channel_video_sample(GstElement*, gpointer);
 
   GstRuntime& rt_;
   GstElement* pipeline_ = nullptr;
@@ -202,6 +254,9 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   AudioReadyFn on_audio_ready_;
   VideoBufferFn on_video_buffer_;
   RtpPadFn on_rtp_pad_;
+
+  std::map<int, VideoSender> video_senders_;            // by m-line (GLib thread)
+  std::map<int, VideoBufferFn> video_receivers_;        // by m-line
 };
 
 }  // namespace conf::media

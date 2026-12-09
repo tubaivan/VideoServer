@@ -63,6 +63,9 @@ target_link_libraries(test_chat PRIVATE conference-client-lib)
 target_compile_definitions(test_chat PRIVATE
   CONF_TEST_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
 
+add_executable(test_video_channels test_video_channels.cpp)
+target_link_libraries(test_video_channels PRIVATE conference-common)
+
 add_executable(test_echo_mixer test_echo_mixer.cpp)
 target_link_libraries(test_echo_mixer PRIVATE conference-common)
 
@@ -149,6 +152,7 @@ add_test(NAME webrtc_peer COMMAND test_webrtc_peer)
 add_test(NAME dtls_policy COMMAND test_dtls_policy)
 add_test(NAME mixminus COMMAND test_mixminus)
 add_test(NAME echo_mixer COMMAND test_echo_mixer)
+add_test(NAME video_channels COMMAND test_video_channels)
 # Needs a prosody binary; exits 77 (skipped) without one.
 add_test(NAME chat COMMAND test_chat)
 set_tests_properties(chat PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
