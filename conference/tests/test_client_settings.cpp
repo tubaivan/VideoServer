@@ -127,6 +127,21 @@ int main() {
                                 {{"audio_sink", "x # y"}}, err));
   }
 
+  // camera: a valid source, or an error with file:line.
+  {
+    write_conf("cam.conf", "camera = rtp:5004:h264\n");
+    ClientConfig c = compiled_defaults();
+    std::string err;
+    CHECK(load_client_config_file(abs_dir + "/cam.conf", true, c, err));
+    CHECK_EQ(c.camera, "rtp:5004:h264");
+    write_conf("cam2.conf", "camera = v4l2:/dev/video0\n");
+    CHECK(load_client_config_file(abs_dir + "/cam2.conf", true, c, err));
+    CHECK_EQ(c.camera, "v4l2:/dev/video0");
+    write_conf("cam3.conf", "camera = webcam\n");
+    CHECK(!load_client_config_file(abs_dir + "/cam3.conf", true, c, err));
+    CHECK(err.find("cam3.conf:1") != std::string::npos);
+  }
+
   // mic_volume out of range is an error.
   {
     write_conf("vol.conf", "mic_volume = 250\n");

@@ -197,7 +197,7 @@ void RoomCompositor::add_camera(const std::string& id, const std::string& name) 
   gst_caps_unref(caps);
   c.branch = {src, q, conv, scale, capf};
   if (text) {  // the name, bottom left (optional: needs the pango plugin)
-    g_object_set(text, "text", name.c_str(), "font-desc", "Sans 16",
+    g_object_set(text, "text", name.c_str(), "font-desc", "Sans Bold 28",
                  "shaded-background", TRUE, nullptr);
     gst_util_set_object_arg(G_OBJECT(text), "valignment", "bottom");
     gst_util_set_object_arg(G_OBJECT(text), "halignment", "left");

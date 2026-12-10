@@ -23,6 +23,7 @@
 
 #include <QApplication>
 #include <QKeyEvent>
+#include <QInputDialog>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -187,6 +188,7 @@ ClientController::ClientController(conf::ClientConfig cfg, QObject* parent)
     if (!img.isNull()) emit roomViewFrame(img);
   });
   client_->enable_screen_send();
+  client_->enable_camera_send();
   client_->set_mic_volume(cfg_.mic_volume / 100.0);
   client_->set_speaker_volume(cfg_.speaker_volume / 100.0);
 }
@@ -242,6 +244,31 @@ void ClientController::startScreenShare() {
   Message m;
   m.type = MessageType::ScreenRequest;  // current room (server side)
   client_->send(m);
+}
+
+void ClientController::startCamera(const QString& source) {
+  if (source.isEmpty()) return;
+  client_->set_camera_source(source.toStdString());
+  clog("camera: " + source.toStdString());
+  if (!camera_on_.exchange(true)) {
+    Message m;
+    m.type = MessageType::MediaState;
+    m.payload = {{"camera", true}};
+    client_->send(m);
+    emit cameraState(true);
+  }
+}
+
+void ClientController::stopCamera() {
+  client_->set_camera_source("");
+  if (camera_on_.exchange(false)) {
+    clog("camera: off");
+    Message m;
+    m.type = MessageType::MediaState;
+    m.payload = {{"camera", false}};
+    client_->send(m);
+    emit cameraState(false);
+  }
 }
 
 void ClientController::stopScreenShare() {
@@ -366,6 +393,44 @@ void ClientController::enumerateDevices() {
     sinks << m;
   }
   emit devicesEnumerated(sources, sinks);
+
+  // Cameras (V4L2 capture devices), via GStreamer's device monitor.
+  QVariantList cameras;
+  QStringList seen;
+  GstDeviceMonitor* mon = gst_device_monitor_new();
+  gst_device_monitor_add_filter(mon, "Video/Source", nullptr);
+  if (gst_device_monitor_start(mon)) {
+    GList* devs = gst_device_monitor_get_devices(mon);
+    for (GList* l = devs; l; l = l->next) {
+      GstDevice* d = GST_DEVICE(l->data);
+      GstStructure* props = gst_device_get_properties(d);
+      const char* path = nullptr;
+      if (props) {
+        path = gst_structure_get_string(props, "api.v4l2.path");
+        if (!path) path = gst_structure_get_string(props, "device.path");
+      }
+      if (path && g_str_has_prefix(path, "/dev/video") &&
+          !seen.contains(QString(path))) {
+        seen << path;
+        gchar* name = gst_device_get_display_name(d);
+        // V4L2 names are often "Model: Model"; keep one.
+        QString label = name ? QString(name) : QString("Camera");
+        const int colon = label.indexOf(": ");
+        if (colon > 0 && label.left(colon) == label.mid(colon + 2))
+          label = label.left(colon);
+        QVariantMap m;
+        m["display"] = QString("%1 (%2)").arg(label, path);
+        m["source"] = QString("v4l2:") + path;
+        cameras << m;
+        g_free(name);
+      }
+      if (props) gst_structure_free(props);
+    }
+    g_list_free_full(devs, gst_object_unref);
+    gst_device_monitor_stop(mon);
+  }
+  gst_object_unref(mon);
+  emit camerasEnumerated(cameras);
 }
 
 namespace {
@@ -406,6 +471,12 @@ void ClientController::run() {
   }
   clog("connected (TLS established)");
   last_muted_.store(-1);  // new session: the server starts unmuted
+  if (camera_on_.load()) {  // new session: the server starts camera-off
+    Message cam;
+    cam.type = MessageType::MediaState;
+    cam.payload = {{"camera", true}};
+    client_->send(cam);
+  }
   emit connected();
   const auto connected_at = std::chrono::steady_clock::now();
   auto last_rx = connected_at;
@@ -830,6 +901,11 @@ void MainWindow::onLeave() {
 
 void MainWindow::onMute(bool) { updateMute(); }
 
+QString MainWindow::selectedCamera() {
+  const QString d = camera_combo_->currentData().toString();
+  return d == "rtp" ? QString() : d;
+}
+
 void MainWindow::saveLevels() {
   const QString path = controller_.configFile();
   if (path.isEmpty()) return;
@@ -839,7 +915,8 @@ void MainWindow::saveLevels() {
       {{"mic_volume", std::to_string(mic_slider_->value())},
        {"speaker_volume", std::to_string(speaker_slider_->value())},
        {"audio_source", source_combo_->currentData().toString().toStdString()},
-       {"audio_sink", sink_combo_->currentData().toString().toStdString()}},
+       {"audio_sink", sink_combo_->currentData().toString().toStdString()},
+       {"camera", selectedCamera().toStdString()}},
       err);
   if (ok)
     status_label_->setText("Saved to " + path);
@@ -893,9 +970,94 @@ QWidget* MainWindow::buildVideoPanel(QWidget* parent) {
   share_button_ = new QPushButton("Share screen", panel);
   share_button_->setToolTip(
       "Show your screen to the room (one person at a time)");
+  camera_combo_ = new QComboBox(panel);
+  camera_combo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+  camera_combo_->setToolTip("Camera: a device, a test pattern, or an RTP "
+                            "stream received on a UDP port");
+  camera_button_ = new QPushButton("Start camera", panel);
   row->addWidget(presenter_label_, 1);
+  row->addWidget(camera_combo_);
+  row->addWidget(camera_button_);
   row->addWidget(share_button_);
   v->addLayout(row);
+
+  // Camera list: Off / devices / Test pattern / RTP stream...
+  auto fill_cameras = [this](const QVariantList& cams) {
+    QSignalBlocker block(camera_combo_);
+    camera_combo_->clear();
+    camera_combo_->addItem("Camera: none", QString());
+    for (const auto& c : cams) {
+      const QVariantMap m = c.toMap();
+      camera_combo_->addItem(m.value("display").toString(),
+                             m.value("source").toString());
+    }
+    camera_combo_->addItem("Test pattern", QString("test:ball"));
+    camera_combo_->addItem("RTP stream...", QString("rtp"));
+    const QString want = controller_.cameraSource();
+    if (!want.isEmpty()) {
+      int i = camera_combo_->findData(want);
+      if (i < 0) {
+        camera_combo_->insertItem(camera_combo_->count() - 1,
+                                  want.startsWith("rtp:")
+                                      ? "RTP " + want.mid(4)
+                                      : want + " (not found)",
+                                  want);
+        i = camera_combo_->findData(want);
+      }
+      camera_combo_->setCurrentIndex(i);
+    } else if (cams.size() > 0) {
+      camera_combo_->setCurrentIndex(1);  // the first camera
+    }
+  };
+  fill_cameras({});
+  connect(&controller_, &ClientController::camerasEnumerated, this, fill_cameras);
+  connect(camera_combo_, QOverload<int>::of(&QComboBox::activated), this,
+          [this](int) {
+            if (camera_combo_->currentData().toString() == "rtp") {
+              bool ok = false;
+              const QString spec = QInputDialog::getText(
+                  this, "RTP stream",
+                  "UDP port and codec (h264, vp8 or jpeg), e.g. 5004:h264:",
+                  QLineEdit::Normal, "5004:h264", &ok);
+              const QString src = "rtp:" + spec.trimmed();
+              if (!ok || !conf::media::WebRtcPeer::is_valid_video_source(
+                             src.toStdString())) {
+                if (ok)
+                  QMessageBox::warning(this, "RTP stream",
+                                       "Expected PORT or PORT:CODEC, e.g. "
+                                       "5004:h264");
+                camera_combo_->setCurrentIndex(0);
+                return;
+              }
+              camera_combo_->insertItem(camera_combo_->count() - 1,
+                                        "RTP " + spec.trimmed(), src);
+              camera_combo_->setCurrentIndex(camera_combo_->findData(src));
+            }
+            // Switch live while the camera is on.
+            if (camera_on_) {
+              const QString src = selectedCamera();
+              if (src.isEmpty())
+                controller_.stopCamera();
+              else
+                controller_.startCamera(src);
+            }
+          });
+  connect(camera_button_, &QPushButton::clicked, this, [this] {
+    if (camera_on_) {
+      controller_.stopCamera();
+    } else {
+      const QString src = selectedCamera();
+      if (src.isEmpty()) {
+        presenter_label_->setText("Choose a camera first");
+        return;
+      }
+      controller_.startCamera(src);
+    }
+  });
+  connect(&controller_, &ClientController::cameraState, this, [this](bool on) {
+    camera_on_ = on;
+    camera_button_->setText(on ? "Stop camera" : "Start camera");
+  });
   video_ = new VideoWidget(panel);
   v->addWidget(video_, 1);
 
@@ -907,6 +1069,16 @@ QWidget* MainWindow::buildVideoPanel(QWidget* parent) {
       controller_.startScreenShare();
     }
   });
+  // CONF_GUI_AUTOCAMERA=SOURCE (testing): start that camera once in a room.
+  if (const char* cam = std::getenv("CONF_GUI_AUTOCAMERA")) {
+    const QString src = QString::fromLocal8Bit(cam);
+    connect(&controller_, &ClientController::participantSnapshot, this,
+            [this, src](const QString&, const QVariantList&) {
+              QTimer::singleShot(1000, this, [this, src] {
+                if (!camera_on_) controller_.startCamera(src);
+              });
+            });
+  }
   // CONF_GUI_AUTOSHARE=1 (testing): start sharing once in a room.
   if (std::getenv("CONF_GUI_AUTOSHARE")) {
     connect(&controller_, &ClientController::participantSnapshot, this,

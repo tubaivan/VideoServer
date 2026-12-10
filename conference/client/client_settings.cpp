@@ -17,6 +17,7 @@
 
 #include "client_settings.hpp"
 
+#include "media/webrtc_peer.hpp"
 #include "validation.hpp"
 
 #include <cctype>
@@ -138,6 +139,11 @@ bool load_client_config_file(const std::string& path, bool must_exist,
       if (!parse_u64(value, v) || v > 200)
         return fail("invalid mic_volume (0-200 percent): " + value);
       cfg.mic_volume = static_cast<int>(v);
+    } else if (key == "camera") {
+      if (!media::WebRtcPeer::is_valid_video_source(value))
+        return fail("invalid camera (v4l2:/dev/videoN, rtp:PORT[:h264|vp8|"
+                    "jpeg], or empty): " + value);
+      cfg.camera = value;
     } else if (key == "speaker_volume") {
       std::uint64_t v = 0;
       if (!parse_u64(value, v) || v > 200)
@@ -223,6 +229,7 @@ std::string format_client_config(const ClientConfig& cfg) {
     << "audio_sink   = " << cfg.audio_sink << "\n"
     << "mic_volume   = " << cfg.mic_volume << "\n"
     << "speaker_volume = " << cfg.speaker_volume << "\n"
+    << "camera       = " << cfg.camera << "\n"
     << "# server_pin = " << cfg.server_spki_sha256 << "  (compiled in)\n";
   return o.str();
 }

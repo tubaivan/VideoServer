@@ -76,6 +76,7 @@ class ClientController : public QObject {
   // Configured devices (client.conf audio_source / audio_sink).
   QString audioSource() const { return QString::fromStdString(cfg_.audio_source); }
   QString audioSink() const { return QString::fromStdString(cfg_.audio_sink); }
+  QString cameraSource() const { return QString::fromStdString(cfg_.camera); }
   QString configFile() const { return QString::fromStdString(cfg_.config_file); }
   bool autoConnect() const { return cfg_.auto_connect; }
   QString autoJoin() const { return QString::fromStdString(cfg_.auto_join); }
@@ -97,6 +98,10 @@ class ClientController : public QObject {
   // (X11) is captured and shown to the room. stop releases it.
   void startScreenShare();
   void stopScreenShare();
+  // Camera: start with / switch to `source` (v4l2:..., rtp:..., test) and
+  // show it in the room; stop turns it off.
+  void startCamera(const QString& source);
+  void stopCamera();
   void setSpeakerVolume(int percent);
 
  signals:
@@ -128,6 +133,9 @@ class ClientController : public QObject {
   // Who presents in the room ("" = nobody).
   void presenterChanged(const QString& name);
   void screenShareError(const QString& error);
+  // Video capture devices: [{display, source}] (source = "v4l2:/dev/...").
+  void camerasEnumerated(const QVariantList& cameras);
+  void cameraState(bool on);
 
  private:
   void run();  // worker thread: connect, hello, media, then the receive loop
@@ -143,6 +151,7 @@ class ClientController : public QObject {
   conf::ChatClient chat_;
   std::atomic<bool> sharing_{false};       // we hold the lease, screen on
   std::atomic<bool> share_pending_{false}; // screen.request sent
+  std::atomic<bool> camera_on_{false};
 };
 
 // Shows the latest video frame, scaled to fit with the aspect ratio kept.
@@ -226,6 +235,10 @@ class MainWindow : public QMainWindow {
   VideoWidget* video_ = nullptr;
   QPushButton* share_button_ = nullptr;
   QLabel* presenter_label_ = nullptr;
+  QComboBox* camera_combo_ = nullptr;
+  QPushButton* camera_button_ = nullptr;
+  bool camera_on_ = false;
+  QString selectedCamera();  // source of the combo selection ("" = none)
   bool sharing_ = false;
   bool talking_ = false;
   QVariantList participants_;

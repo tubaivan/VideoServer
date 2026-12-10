@@ -203,6 +203,28 @@ shown to the room, and the button becomes **Stop sharing**. The label above
 the view says who is sharing. Leaving the room or disconnecting stops it.
 Capture uses `ximagesrc` (X11; Wayland is not supported yet).
 
+### Camera
+
+Pick the camera in the box above the video (built-in / USB cameras are
+listed, plus "Test pattern" and "RTP stream...") and press **Start camera**.
+Cameras that are on appear in the room view as a grid (1, 2x1, 2x2, 3x2,
+3x3, ...) with each person's name; while someone shares the screen, the
+cameras move to a strip below it. Changing the selection while the camera is
+on switches it live. **Stop camera** removes you from the grid.
+
+- **RTP stream**: enter `PORT` or `PORT:CODEC` (`h264` default, `vp8`,
+  `jpeg`); the client listens on that UDP port for plain RTP (e.g. an IP
+  camera, `ffmpeg ... -f rtp rtp://<client>:5004`, or
+  `gst-launch-1.0 ... ! rtph264pay config-interval=1 ! udpsink host=<client>
+  port=5004`).
+- H.264 needs `gstreamer1.0-libav` (`avdec_h264`); without it only the
+  baseline profile decodes (`openh264dec`). If `gst-inspect-1.0 avdec_h264`
+  fails although the package is installed, delete
+  `~/.cache/gstreamer-1.0/registry.*.bin` (a stale blacklist).
+- `camera = v4l2:/dev/video0` (or `rtp:5004:h264`) in `client.conf`
+  preselects the camera; "Save levels and devices" stores the selection. The
+  camera is never started automatically.
+
 ### Chat
 
 When the server has chat configured (section 5a, `xmpp_domain`), the right

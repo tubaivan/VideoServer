@@ -34,7 +34,8 @@ sudo apt install git build-essential cmake ninja-build pkg-config \
 ```
 
 `qtbase5-dev` and `pulseaudio-utils` are only needed if you also run the GUI
-client on the server.
+client on the server. Clients that receive H.264 RTP camera streams also need
+`gstreamer1.0-libav` (see `docs/hardware-test.md`, Camera).
 
 ## 3. Get the code and build
 

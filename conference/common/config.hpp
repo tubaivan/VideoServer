@@ -74,6 +74,11 @@ struct ClientConfig {
   // Speaker playback level in percent (0-200, 100 = unchanged).
   int speaker_volume = 100;
 
+  // Camera source preselected in the GUI ("" = none): "v4l2:/dev/video0",
+  // "rtp:5004:h264", ... (see WebRtcPeer::set_video_source). Not started
+  // automatically.
+  std::string camera;
+
   // The client.conf in effect (set by configure_client; where the GUI's
   // "Save" writes levels and devices). May not exist yet.
   std::string config_file;
