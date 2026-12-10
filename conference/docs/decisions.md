@@ -692,6 +692,39 @@ the client.
   unmutes.
 - Tests: `room_compositor` (grid, strip, on/off, removal), `camera` (two
   clients through the server), `video_channels` (RTP VP8 + H.264 inputs).
-- Open: twice (out of ~40 runs) a test run hung (once the full suite, once
-  `test_camera` under `stdbuf`); not reproduced in later runs. Media tests
-  have ctest timeouts.
+- The intermittent test hang (seen as ~2 in 8 `test_camera` runs) was a
+  deadlock, fixed 2026-12-10: see below.
+
+## Video on GStreamer 1.20 (Ubuntu 22.04) — 2026-12-10
+
+- **Symptom on the real setup:** the client running on the server machine
+  (Ubuntu 22.04, GStreamer 1.20) never showed the room view ("No video"),
+  while its own screen/camera reached everybody; a 1.26 client was fine.
+- **Cause:** webrtcbin 1.20 maps a bundled incoming stream to its m-line
+  *only* through the remote SDP's `a=ssrc` lines (`on_rtpbin_pad_added`);
+  an unknown SSRC falls back to m-line 0 (audio) and the video is lost.
+  1.20 writes `a=ssrc` into its own SDP only from caps that have already
+  flowed into the send pad (or from codec-preferences), so a sender whose
+  first frame comes after the offer/answer is announced without one. 1.22+
+  assigns SSRCs itself.
+- **Fix:** on GStreamer < 1.22, every video sender pins its payloader's
+  SSRC and puts the same SSRC in the transceiver's codec-preferences, so the
+  SDP always carries it (`pin_video_ssrc`; `CONF_PIN_SSRC=1` forces it on
+  newer versions, the full suite passes both ways). As a second line, the
+  receiver also maps a stream by payload type (PT = 96 + m-line).
+- **Logs:** each incoming video stream (`incoming video ... -> channel N` or
+  `not used`) and the first decoded frame per channel are always logged;
+  `CONF_MEDIA_DEBUG=1` on the client also prints the offer and answer SDP.
+
+## Deadlock: peer released on a GStreamer thread — 2026-12-10
+
+- A callback (appsink new-sample, promise) locks its `weak_ptr` to the peer.
+  If the owner drops the peer meanwhile, the callback holds the last
+  reference and `~WebRtcPeer` ran on that streaming thread: it stops the
+  pipeline, which waits for the streaming threads, including itself. Seen
+  as the intermittent test hang (gdb: `~WebRtcPeer` on an `rtpjitterbuffer`
+  thread); would also hang the real server when someone leaves.
+- Fix: callbacks hold a `CallbackRef`; a reference that may be the last is
+  posted to the GLib thread and released there. `GstRuntime::invoke` runs
+  inline once the GLib thread has stopped (a dropped post at shutdown).
+  `test_camera`: 30/30 runs pass (was hanging 2 in 8).

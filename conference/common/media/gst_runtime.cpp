@@ -81,6 +81,13 @@ void GstRuntime::invoke(std::function<void()> fn) {
     fn();
     return;
   }
+  // Shutting down (the GLib thread is gone or going): nobody would run the
+  // source. Happens when ~GstRuntime drops a not-yet-run post() that holds
+  // the last reference to a peer.
+  if (stop_.load(std::memory_order_acquire) && !thread_.joinable()) {
+    fn();
+    return;
+  }
 
   auto promise = std::make_shared<std::promise<void>>();
   auto future = promise->get_future();

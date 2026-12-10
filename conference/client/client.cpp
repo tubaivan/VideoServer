@@ -25,6 +25,8 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -136,6 +138,8 @@ void ConferenceClient::recreate_media() {
     peer_ = std::move(fresh);
   }
   peer_->set_on_sdp([this](const std::string& type, const std::string& sdp) {
+    if (std::getenv("CONF_MEDIA_DEBUG"))
+      std::fprintf(stderr, "=== local %s\n%s\n", type.c_str(), sdp.c_str());
     if (type == "answer") {
       Message m;
       m.type = MessageType::MediaAnswer;
@@ -261,6 +265,9 @@ bool ConferenceClient::route_media(const Message& msg) {
         recreate_media();
       }
       offer_received_ = true;
+      if (std::getenv("CONF_MEDIA_DEBUG"))
+        std::fprintf(stderr, "=== remote offer\n%s\n",
+                     msg.payload["sdp"].get<std::string>().c_str());
       peer_->set_remote_description("offer",
                                     msg.payload["sdp"].get<std::string>());
     }

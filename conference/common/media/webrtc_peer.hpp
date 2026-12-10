@@ -43,6 +43,8 @@ namespace conf::media {
 // reference (weak_from_this) so they can detect teardown without blocking it.
 class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
  public:
+  GstRuntime& runtime() const { return rt_; }
+
   using SdpFn = std::function<void(const std::string& type,
                                    const std::string& sdp)>;
   using IceFn = std::function<void(int mline, const std::string& candidate)>;
@@ -206,7 +208,7 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   void do_on_pad_added(GstPad* pad);
   void do_on_audio_pad(GstPad* pad);
   void do_on_video_pad(GstPad* pad);
-  void do_on_channel_video_pad(GstPad* pad, VideoBufferFn fn);
+  void do_on_channel_video_pad(GstPad* pad, int mline, VideoBufferFn fn);
 
   struct VideoSender {
     int width = 0, height = 0, fps = 0;

@@ -99,6 +99,33 @@ GstElement* make_video_encode_chain(GstElement* pipeline, GstElement* src,
 // blocked by a pending callback).
 using WeakSelf = std::weak_ptr<WebRtcPeer>;
 
+// The strong reference a callback takes from its WeakSelf, for the duration
+// of the call. Callbacks run on GStreamer threads (streaming, webrtcbin's own
+// thread). If the owner drops the peer meanwhile, this can be the last
+// reference — and ~WebRtcPeer stops the pipeline, which waits for the
+// streaming threads, including the one running this callback: a deadlock
+// (seen as an intermittent hang when a participant leaves). So a reference
+// that may be the last is handed to the GLib thread to be released there.
+class CallbackRef {
+ public:
+  explicit CallbackRef(std::shared_ptr<WebRtcPeer> p) : p_(std::move(p)) {}
+  ~CallbackRef() {
+    // <= 2: also covers another callback dropping its reference concurrently.
+    if (p_ && p_.use_count() <= 2) {
+      GstRuntime& rt = p_->runtime();
+      rt.post([p = std::move(p_)]() mutable { p.reset(); });
+    }
+  }
+  CallbackRef(const CallbackRef&) = delete;
+  CallbackRef& operator=(const CallbackRef&) = delete;
+  explicit operator bool() const { return static_cast<bool>(p_); }
+  WebRtcPeer* operator->() const { return p_.get(); }
+  WebRtcPeer* get() const { return p_.get(); }
+
+ private:
+  std::shared_ptr<WebRtcPeer> p_;
+};
+
 WeakSelf* make_weak(WebRtcPeer* self) {
   return new WeakSelf(self->weak_from_this());
 }
@@ -211,9 +238,42 @@ void WebRtcPeer::enable_video_receive(VideoBufferFn fn) {
 namespace {
 
 // Per-appsink user data for a video channel: the peer (weak) + its callback.
+// GStreamer < 1.22: webrtcbin maps a bundled incoming RTP stream to its
+// m-line only through the a=ssrc lines of the remote SDP (an unknown SSRC
+// falls to m-line 0 and the video is lost). It writes a=ssrc into its own
+// offer/answer only from caps that have already flowed into the send pad, or
+// from the transceiver's codec-preferences — so a sender whose first frame
+// comes later is announced without an SSRC. Pin the payloader's SSRC and put
+// it in codec-preferences: the SDP then always carries it. Newer webrtcbin
+// assigns SSRCs itself; CONF_PIN_SSRC=1 forces this path for tests.
+bool need_ssrc_pin() {
+  static const bool need = [] {
+    if (std::getenv("CONF_PIN_SSRC")) return true;
+    guint major = 0, minor = 0, micro = 0, nano = 0;
+    gst_version(&major, &minor, &micro, &nano);
+    return major == 1 && minor < 22;
+  }();
+  return need;
+}
+
+void pin_video_ssrc(GstElement* pay, GstWebRTCRTPTransceiver* trans, int pt) {
+  if (!need_ssrc_pin() || !pay || !trans) return;
+  guint32 ssrc = 0;
+  while (ssrc == 0) ssrc = g_random_int();
+  g_object_set(pay, "ssrc", ssrc, nullptr);
+  GstCaps* prefs = gst_caps_new_simple(
+      "application/x-rtp", "media", G_TYPE_STRING, "video", "encoding-name",
+      G_TYPE_STRING, "VP8", "payload", G_TYPE_INT, pt, "clock-rate",
+      G_TYPE_INT, 90000, "ssrc", G_TYPE_UINT, ssrc, nullptr);
+  g_object_set(trans, "codec-preferences", prefs, nullptr);
+  gst_caps_unref(prefs);
+}
+
 struct ChannelSink {
   std::weak_ptr<WebRtcPeer> self;
   WebRtcPeer::VideoBufferFn fn;
+  int mline = -1;
+  bool first_logged = false;  // streaming thread only
 };
 void free_channel_sink(gpointer d, GClosure*) {
   delete static_cast<ChannelSink*>(d);
@@ -310,6 +370,7 @@ GstElement* WebRtcPeer::add_encoded_video_sender(int mline, int width,
       if (trans) {
         g_object_set(trans, "direction",
                      GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY, nullptr);
+        pin_video_ssrc(pay, trans, kVideoPtBase + mline);
         gst_object_unref(trans);
       }
       gst_object_unref(wsink);
@@ -419,6 +480,7 @@ void WebRtcPeer::build_video_sender(int mline, VideoSender& vs) {
       // Send only: what we receive comes on other m-lines.
       g_object_set(trans, "direction",
                    GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY, nullptr);
+      pin_video_ssrc(pay, trans, kVideoPtBase + mline);
       gst_object_unref(trans);
     }
     gst_object_unref(wsink);
@@ -889,7 +951,11 @@ void WebRtcPeer::do_on_pad_added(GstPad* pad) {
   if (!caps) return;
 
   const GstStructure* s = gst_caps_get_structure(caps, 0);
-  const gchar* media = gst_structure_get_string(s, "media");
+  const gchar* media_str = gst_structure_get_string(s, "media");
+  const std::string media_s = media_str ? media_str : "";
+  const gchar* media = media_s.empty() ? nullptr : media_s.c_str();
+  gint payload = -1;
+  gst_structure_get_int(s, "payload", &payload);
   gst_caps_unref(caps);
 
   // SFU relay source: hand the raw RTP pad to the caller instead of decoding.
@@ -909,12 +975,26 @@ void WebRtcPeer::do_on_pad_added(GstPad* pad) {
       g_object_get(trans, "mlineindex", &mline, nullptr);
       gst_object_unref(trans);
     }
-    if (std::getenv("CONF_MEDIA_DEBUG"))
-      g_printerr("webrtc_peer: incoming video pad %s m-line %u\n",
-                 GST_PAD_NAME(pad), mline);
-    auto it = video_receivers_.find(static_cast<int>(mline));
+    // Fallback: the payload type encodes the m-line (kVideoPtBase + m-line;
+    // the server always offers, the answer keeps its PTs). Older webrtcbin
+    // (1.20) can report no or another m-line for transceivers it created
+    // itself from the offer, which used to send the stream to a fakesink.
+    int target = static_cast<int>(mline);
+    if (video_receivers_.find(target) == video_receivers_.end() &&
+        payload >= kVideoPtBase) {
+      const int by_pt = payload - kVideoPtBase;
+      if (video_receivers_.count(by_pt)) target = by_pt;
+    }
+    auto it = video_receivers_.find(target);
+    g_printerr("webrtc_peer: incoming video %s: transceiver m-line %d, pt %d"
+               " -> %s\n",
+               GST_PAD_NAME(pad), mline == G_MAXUINT ? -1 : static_cast<int>(mline),
+               payload,
+               it != video_receivers_.end()
+                   ? ("channel " + std::to_string(target)).c_str()
+                   : "not used (discarded)");
     if (it != video_receivers_.end())
-      do_on_channel_video_pad(pad, it->second);
+      do_on_channel_video_pad(pad, target, it->second);
     else
       do_on_video_pad(pad);
   }
@@ -1073,7 +1153,8 @@ void WebRtcPeer::do_on_video_pad(GstPad* pad) {
   }
 }
 
-void WebRtcPeer::do_on_channel_video_pad(GstPad* pad, VideoBufferFn fn) {
+void WebRtcPeer::do_on_channel_video_pad(GstPad* pad, int mline,
+                                         VideoBufferFn fn) {
   GstElement* depay = gst_element_factory_make("rtpvp8depay", nullptr);
   GstElement* dec = gst_element_factory_make("vp8dec", nullptr);
   GstElement* conv = gst_element_factory_make("videoconvert", nullptr);
@@ -1089,7 +1170,7 @@ void WebRtcPeer::do_on_channel_video_pad(GstPad* pad, VideoBufferFn fn) {
   gst_caps_unref(caps);
   g_signal_connect_data(sink, "new-sample",
                         G_CALLBACK(s_on_channel_video_sample),
-                        new ChannelSink{weak_from_this(), std::move(fn)},
+                        new ChannelSink{weak_from_this(), std::move(fn), mline},
                         free_channel_sink, GConnectFlags(0));
   gst_bin_add_many(GST_BIN(pipeline_), depay, dec, conv, sink, nullptr);
   gst_element_link_many(depay, dec, conv, sink, nullptr);
@@ -1125,7 +1206,7 @@ void WebRtcPeer::s_on_pad_added(GstElement*, GstPad* pad, gpointer data) {
 }
 
 void WebRtcPeer::s_on_offer_created(GstPromise* promise, gpointer data) {
-  auto self = static_cast<WeakSelf*>(data)->lock();
+  CallbackRef self(static_cast<WeakSelf*>(data)->lock());
   GstWebRTCSessionDescription* offer = nullptr;
   const GstStructure* reply = gst_promise_get_reply(promise);
   gst_structure_get(reply, "offer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION, &offer,
@@ -1151,7 +1232,7 @@ void WebRtcPeer::s_on_offer_created(GstPromise* promise, gpointer data) {
 }
 
 void WebRtcPeer::s_on_answer_created(GstPromise* promise, gpointer data) {
-  auto self = static_cast<WeakSelf*>(data)->lock();
+  CallbackRef self(static_cast<WeakSelf*>(data)->lock());
   GstWebRTCSessionDescription* answer = nullptr;
   const GstStructure* reply = gst_promise_get_reply(promise);
   gst_structure_get(reply, "answer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION,
@@ -1177,7 +1258,7 @@ void WebRtcPeer::s_on_answer_created(GstPromise* promise, gpointer data) {
 }
 
 void WebRtcPeer::s_on_remote_set(GstPromise* promise, gpointer data) {
-  auto self = static_cast<WeakSelf*>(data)->lock();
+  CallbackRef self(static_cast<WeakSelf*>(data)->lock());
   gst_promise_unref(promise);  // frees the weak_ptr via the notify
   if (!self) return;
 
@@ -1196,7 +1277,7 @@ void WebRtcPeer::s_on_remote_set(GstPromise* promise, gpointer data) {
 }
 
 GstFlowReturn WebRtcPeer::s_on_new_sample(GstElement* sink, gpointer data) {
-  auto self = static_cast<WeakSelf*>(data)->lock();
+  CallbackRef self(static_cast<WeakSelf*>(data)->lock());
   if (!self) return GST_FLOW_OK;
   if (self->on_audio_buffer_) {
     GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
@@ -1211,10 +1292,21 @@ GstFlowReturn WebRtcPeer::s_on_new_sample(GstElement* sink, gpointer data) {
 GstFlowReturn WebRtcPeer::s_on_channel_video_sample(GstElement* sink,
                                                     gpointer data) {
   auto* cs = static_cast<ChannelSink*>(data);
-  auto self = cs->self.lock();
+  CallbackRef self(cs->self.lock());
   if (!self) return GST_FLOW_OK;
   GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
   if (sample) {
+    if (!cs->first_logged) {
+      cs->first_logged = true;
+      int w = 0, h = 0;
+      if (GstCaps* c = gst_sample_get_caps(sample)) {
+        const GstStructure* st = gst_caps_get_structure(c, 0);
+        gst_structure_get_int(st, "width", &w);
+        gst_structure_get_int(st, "height", &h);
+      }
+      g_printerr("webrtc_peer: first decoded frame on video channel %d (%dx%d)\n",
+                 cs->mline, w, h);
+    }
     if (cs->fn) cs->fn(sample);
     gst_sample_unref(sample);
   }
@@ -1222,7 +1314,7 @@ GstFlowReturn WebRtcPeer::s_on_channel_video_sample(GstElement* sink,
 }
 
 GstFlowReturn WebRtcPeer::s_on_new_video_sample(GstElement* sink, gpointer data) {
-  auto self = static_cast<WeakSelf*>(data)->lock();
+  CallbackRef self(static_cast<WeakSelf*>(data)->lock());
   if (!self) return GST_FLOW_OK;
   if (self->on_video_buffer_) {
     GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
