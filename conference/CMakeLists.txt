@@ -30,6 +30,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(CONFERENCE_ENABLE_SANITIZERS "Build with AddressSanitizer + UBSan" OFF)
 
+# Windows builds only the client (the server is Linux-only).
+if(WIN32)
+  option(CONF_CLIENT_ONLY "Build only the client" ON)
+else()
+  option(CONF_CLIENT_ONLY "Build only the client" OFF)
+endif()
+
 # ---------------------------------------------------------------------------
 # Common warning / hardening flags
 # ---------------------------------------------------------------------------
@@ -60,6 +67,17 @@ endif()
 find_package(Boost QUIET COMPONENTS program_options)
 
 # Qt5 is client-only and optional for the initial console/headless milestones.
+# Cross-compiling: the code generators must be host programs (see
+# cmake/mingw-ucrt64.cmake); Qt5's CMake files keep targets defined first.
+if(CONF_HOST_QT_BIN)
+  foreach(_tool moc uic rcc)
+    if(NOT TARGET Qt5::${_tool})
+      add_executable(Qt5::${_tool} IMPORTED)
+      set_target_properties(Qt5::${_tool} PROPERTIES
+        IMPORTED_LOCATION "${CONF_HOST_QT_BIN}/${_tool}")
+    endif()
+  endforeach()
+endif()
 find_package(Qt5 QUIET COMPONENTS Widgets)
 if(Qt5_FOUND)
   message(STATUS "Qt5 Widgets found: ${Qt5_VERSION}")
@@ -100,7 +118,11 @@ set(CONF_CLIENT_AUDIO_SINK "" CACHE STRING "PulseAudio sink device (empty = defa
 # ---------------------------------------------------------------------------
 enable_testing()
 add_subdirectory(common)
-add_subdirectory(admin)
-add_subdirectory(server)
+if(NOT CONF_CLIENT_ONLY)
+  add_subdirectory(admin)
+  add_subdirectory(server)
+endif()
 add_subdirectory(client)
-add_subdirectory(tests)
+if(NOT CONF_CLIENT_ONLY)
+  add_subdirectory(tests)
+endif()

@@ -72,6 +72,8 @@ endif()
 # Media-plane DTLS policy (no elliptic curves): every executable that links
 # conference-common exports SSL_CTX_set_cipher_list so GStreamer's dtls plugin
 # binds to the hook in media/dtls_policy.cpp. dlsym needs libdl on older glibc.
-target_link_libraries(conference-common PUBLIC ${CMAKE_DL_LIBS})
-target_link_options(conference-common INTERFACE
-  "LINKER:--dynamic-list=${CMAKE_CURRENT_SOURCE_DIR}/media/dtls_policy.dynlist")
+if(NOT WIN32)
+  target_link_libraries(conference-common PUBLIC ${CMAKE_DL_LIBS})
+  target_link_options(conference-common INTERFACE
+    "LINKER:--dynamic-list=${CMAKE_CURRENT_SOURCE_DIR}/media/dtls_policy.dynlist")
+endif()

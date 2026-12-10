@@ -22,3 +22,7 @@ certs/
 .idea/
 *.swp
 compile_commands.json
+
+# Client bundles (contain a private key): never commit
+*.tar.gz
+conference-bundles/
