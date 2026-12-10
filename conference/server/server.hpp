@@ -41,6 +41,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <vector>
 #include <mutex>
 #include <string>
 
@@ -67,11 +68,12 @@ class ConferenceServer {
   void stop();
 
   std::uint16_t port() const { return port_; }
+  // The bound address(es), comma-separated.
   const std::string& bound_address() const { return bound_address_; }
   int received_buffers() const { return received_buffers_.load(); }
 
  private:
-  boost::asio::awaitable<void> accept_loop();
+  boost::asio::awaitable<void> accept_loop(boost::asio::ip::tcp::acceptor& acc);
   boost::asio::awaitable<void> handle_connection(boost::asio::ip::tcp::socket socket,
                                                  std::string peer_ip);
   // Look up the client by its certificate SPKI pin. Returns the client's id
@@ -92,7 +94,8 @@ class ConferenceServer {
   std::string db_path_;
   ThreadPool pool_;
   SslContext ssl_ctx_;
-  boost::asio::ip::tcp::acceptor acceptor_;
+  // One per bind address (bind_ip may list several; empty = all IPv4).
+  std::vector<std::unique_ptr<boost::asio::ip::tcp::acceptor>> acceptors_;
   std::atomic<bool> running_{false};
   std::string bound_address_;
   std::uint16_t port_ = 0;

@@ -39,7 +39,8 @@ ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 29 suites pass
 | **M6 screen sharing (2026-12-09)** | **DONE, deployed**: fixed m-lines, switchable VP8 senders (no renegotiation), presenter lease, room view composited on the server (one VP8 encode per room) |
 | **M7 cameras (2026-12-10)** | **DONE, deployed (`V1.0`)**: V4L2 / RTP (h264, vp8, jpeg) / test sources, camera grid + presenter strip with names, GUI camera controls, `camera` in client.conf |
 | **GStreamer 1.20 + deadlock (2026-12-10)** | **DONE**: SSRC pinned in SDP on GStreamer < 1.22 (room view on Ubuntu 22.04 clients), peer released off streaming threads (fixed the intermittent test hang) |
-| M8 reliability / M9 deploy packaging | not started |
+| **M9 install script (2026-12-10)** | **DONE (tested in test mode, not yet on a real machine)**: `scripts/install.sh server / client BUNDLE / add-client / update`; asks listen addresses + client networks; `/usr/local/bin`, `/var/lib/conference` (user `conference`), systemd unit, Prosody, ufw, client bundles; imports a manual `certs/` setup (same pin). `bind_ip` takes a list of addresses |
+| M8 reliability | not started |
 
 Server version string: `1.0.0` (`common/version.cpp`), sent in `welcome`.
 

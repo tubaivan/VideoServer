@@ -163,6 +163,40 @@ bool parse_network(std::string_view s, IpNetwork& out, std::string& error) {
   return true;
 }
 
+bool parse_ip_list(std::string_view s, std::vector<std::string>& out,
+                   std::string& error) {
+  out.clear();
+  std::size_t start = 0;
+  for (;;) {
+    std::size_t comma = s.find(',', start);
+    std::string_view item = s.substr(
+        start, comma == std::string_view::npos ? std::string_view::npos
+                                               : comma - start);
+    while (!item.empty() && (item.front() == ' ' || item.front() == '\t'))
+      item.remove_prefix(1);
+    while (!item.empty() && (item.back() == ' ' || item.back() == '\t'))
+      item.remove_suffix(1);
+    if (item.empty()) {
+      error = "empty address in list: '" + std::string(s) + "'";
+      return false;
+    }
+    if (!is_valid_ip(item)) {
+      error = "not a valid IP address: '" + std::string(item) + "'";
+      return false;
+    }
+    for (const auto& seen : out) {
+      if (seen == item) {
+        error = "duplicate address: '" + std::string(item) + "'";
+        return false;
+      }
+    }
+    out.emplace_back(item);
+    if (comma == std::string_view::npos) break;
+    start = comma + 1;
+  }
+  return true;
+}
+
 bool parse_network_list(std::string_view s, std::vector<IpNetwork>& out,
                         std::string& error) {
   out.clear();
@@ -268,7 +302,11 @@ bool validate_server_config(std::string_view key, std::string_view value,
     if (!parse_u64(value, port) || !is_valid_port(port))
       return reject("control_port must be an integer in 1-65535");
   } else if (key == "bind_ip") {
-    if (!is_valid_ip(value)) return reject("bind_ip is not a valid IP address");
+    std::vector<std::string> ips;
+    std::string why;
+    if (!parse_ip_list(value, ips, why))
+      return reject("bind_ip must be an IP address or a comma-separated list "
+                    "of them (" + why + ")");
   } else if (key == "max_clients") {
     std::uint64_t n = 0;
     if (!parse_u64(value, n) || n < 1 || n > 100000)

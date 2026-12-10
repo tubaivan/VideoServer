@@ -41,6 +41,12 @@ bool is_valid_ipv6(std::string_view s);
 // True if s is a valid IPv4 or IPv6 address.
 bool is_valid_ip(std::string_view s);
 
+// A comma-separated list of addresses, e.g. "10.10.0.5,192.168.88.10"
+// (spaces around entries allowed). Each must be is_valid_ip; duplicates,
+// empty entries and an empty list are errors. `out` gets the trimmed entries.
+bool parse_ip_list(std::string_view s, std::vector<std::string>& out,
+                   std::string& error);
+
 // An IPv4 or IPv6 network in CIDR form (e.g. 192.168.0.0/24, fd00::/64).
 struct IpNetwork {
   bool v6 = false;

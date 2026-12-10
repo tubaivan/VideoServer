@@ -168,8 +168,7 @@ void set_server_verbose(bool on) { g_verbose.store(on); }
 ConferenceServer::ConferenceServer(ServerSettings settings, std::string db_path)
     : settings_(std::move(settings)),
       db_path_(std::move(db_path)),
-      pool_(settings_.effective_thread_count()),
-      acceptor_(pool_.io()) {}
+      pool_(settings_.effective_thread_count()) {}
 
 ConferenceServer::~ConferenceServer() { stop(); }
 
@@ -190,32 +189,48 @@ void ConferenceServer::start() {
   }
   room_manager_.load_rooms(*db_);
 
-  boost::asio::ip::tcp::endpoint ep;
+  // Listen on each configured address (or on all IPv4 addresses). With port
+  // 0 (tests) the first acceptor picks the port and the others reuse it.
+  std::vector<std::string> ips;
   if (settings_.bind_ip.empty()) {
-    ep = boost::asio::ip::tcp::endpoint(boost::asio::ip::tcp::v4(),
-                                        settings_.control_port);
+    ips.push_back("0.0.0.0");
   } else {
-    ep = boost::asio::ip::tcp::endpoint(
-        boost::asio::ip::make_address(settings_.bind_ip),
-        settings_.control_port);
+    std::string why;
+    if (!parse_ip_list(settings_.bind_ip, ips, why))
+      throw std::runtime_error("bind_ip: " + why);
   }
-  acceptor_.open(ep.protocol());
-  acceptor_.set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
-  acceptor_.bind(ep);
-  acceptor_.listen();
-
-  port_ = acceptor_.local_endpoint().port();
-  bound_address_ = acceptor_.local_endpoint().address().to_string();
+  std::uint16_t port = settings_.control_port;
+  bound_address_.clear();
+  for (const auto& ip : ips) {
+    boost::asio::ip::tcp::endpoint ep(boost::asio::ip::make_address(ip), port);
+    auto acc = std::make_unique<boost::asio::ip::tcp::acceptor>(pool_.io());
+    acc->open(ep.protocol());
+    acc->set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
+    boost::system::error_code ec;
+    acc->bind(ep, ec);
+    if (ec)
+      throw std::runtime_error("cannot listen on " + ip + ":" +
+                               std::to_string(port) + ": " + ec.message());
+    acc->listen();
+    port = acc->local_endpoint().port();
+    if (!bound_address_.empty()) bound_address_ += ",";
+    bound_address_ += acc->local_endpoint().address().to_string();
+    acceptors_.push_back(std::move(acc));
+  }
+  port_ = port;
 
   running_ = true;
-  boost::asio::co_spawn(pool_.io(), accept_loop(), boost::asio::detached);
+  for (auto& acc : acceptors_)
+    boost::asio::co_spawn(pool_.io(), accept_loop(*acc), boost::asio::detached);
 }
 
 void ConferenceServer::stop() {
   running_.store(false);
-  if (acceptor_.is_open()) {
-    boost::system::error_code ec;
-    acceptor_.close(ec);
+  for (auto& acc : acceptors_) {
+    if (acc->is_open()) {
+      boost::system::error_code ec;
+      acc->close(ec);
+    }
   }
   // Close all live connections so their read/write coroutines wake with an
   // error and finish (destroying their WebRtcPeer) *before* rt_ and pool_ are
@@ -268,11 +283,12 @@ void ConferenceServer::release_compositor_if_unused(const std::string& room) {
   }
 }
 
-boost::asio::awaitable<void> ConferenceServer::accept_loop() {
+boost::asio::awaitable<void> ConferenceServer::accept_loop(
+    boost::asio::ip::tcp::acceptor& acc) {
   while (running_.load()) {
     boost::asio::ip::tcp::socket socket(pool_.io());
     boost::system::error_code ec;
-    co_await acceptor_.async_accept(
+    co_await acc.async_accept(
         socket, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
     if (ec) break;  // acceptor closed / io stopped
     std::string peer_ip = socket.remote_endpoint().address().to_string();

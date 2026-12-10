@@ -83,7 +83,7 @@ bool parse_cli_options(const std::vector<std::string>& args, CliOptions& out,
   desc.add_options()
       ("help,h", "print usage")
       ("db", po::value<std::string>(), "SQLite database path")
-      ("bind-ip", po::value<std::string>(), "bind address (override)")
+      ("bind-ip", po::value<std::string>(), "bind address(es), comma-separated (override)")
       ("control-port", po::value<unsigned int>(), "control port (override)")
       ("io-threads", po::value<std::size_t>(), "I/O thread count (0 = auto)")
       ("cert", po::value<std::string>(), "TLS certificate path")

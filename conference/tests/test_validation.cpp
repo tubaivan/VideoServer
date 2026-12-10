@@ -96,6 +96,17 @@ int main() {
   CHECK(validate_server_config("bind_ip", "192.0.2.10", err));
   CHECK(validate_server_config("bind_ip", "fe80::1", err));
   CHECK(!validate_server_config("bind_ip", "999.1.1.1", err));
+  CHECK(validate_server_config("bind_ip", "10.10.0.5,192.168.88.10", err));
+  CHECK(validate_server_config("bind_ip", "10.10.0.5, 127.0.0.1", err));
+  CHECK(!validate_server_config("bind_ip", "10.10.0.5,", err));
+  CHECK(!validate_server_config("bind_ip", "10.10.0.5,10.10.0.5", err));
+  CHECK(!validate_server_config("bind_ip", "10.10.0.5,10.10.0.0/24", err));
+  {
+    std::vector<std::string> ips;
+    CHECK(parse_ip_list(" 10.10.0.5 ,127.0.0.1", ips, err));
+    CHECK(ips.size() == 2 && ips[0] == "10.10.0.5" && ips[1] == "127.0.0.1");
+    CHECK(!parse_ip_list("", ips, err));
+  }
   CHECK(validate_server_config("max_clients", "100", err));
   CHECK(!validate_server_config("max_clients", "0", err));
   CHECK(!validate_server_config("max_clients", "100001", err));

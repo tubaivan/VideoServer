@@ -403,6 +403,34 @@ int main() {
     chat_server.stop();
   }
 
+  // --- Several listen addresses (bind_ip list): reachable on each, not on
+  //     others.
+  {
+    ServerSettings sm = s;
+    sm.bind_ip = "127.0.0.1,127.0.0.3";
+    sm.control_port = 0;
+    ConferenceServer multi(sm, db_path);
+    multi.start();
+    CHECK_EQ(multi.bound_address(), "127.0.0.1,127.0.0.3");
+    for (const char* addr : {"127.0.0.1", "127.0.0.3"}) {
+      auto cfg = make_cfg("", multi.port(), pin, "multi");
+      cfg.server_vpn_ip = addr;
+      ConferenceClient c(cfg);
+      CHECK_NOTHROW(c.connect());
+      c.close();
+    }
+    auto ocfg = make_cfg("", multi.port(), pin, "other");
+    ocfg.server_vpn_ip = "127.0.0.4";
+    ConferenceClient other(ocfg);
+    CHECK_THROWS_AS(other.connect(), std::runtime_error);
+    multi.stop();
+
+    ServerSettings bad = s;
+    bad.bind_ip = "127.0.0.1,not-an-ip";
+    ConferenceServer bad_server(bad, db_path);
+    CHECK_THROWS_AS(bad_server.start(), std::runtime_error);
+  }
+
   server.stop();
 
   X509_free(ck.cert);

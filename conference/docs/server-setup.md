@@ -5,6 +5,73 @@ How to install, configure, run and update the conference server (audio rooms
 from `/mnt/Main/VideoServer/conference` unless stated otherwise. Tested on
 Ubuntu 22.04 (the production server, 10.10.0.5) and Debian 13.
 
+## 0. Quick install (`scripts/install.sh`)
+
+One script installs everything from this repository; the sections below
+describe the same steps by hand. Run it as your normal user (it asks for sudo
+itself), on Debian or Ubuntu:
+
+```sh
+git clone https://github.com/tubaivan/VideoServer
+cd VideoServer/conference
+scripts/install.sh server
+```
+
+It asks:
+
+- **which addresses to listen on** — it lists the machine's IPv4 addresses
+  (e.g. `1) 10.10.0.5/24 (wg0)`, `2) 192.168.88.10/24 (enp3s0)`); the
+  conference server and the chat listen only on those. Never choose a public
+  address: the chat login is anonymous.
+- **whether a client runs on this machine** (adds 127.0.0.1);
+- **which client networks may connect** — default: the networks of the chosen
+  addresses, e.g. `10.10.0.0/24,192.168.88.0/24` (CIDR, comma-separated);
+- the address clients use, the chat (yes/no, domain), the rooms
+  (`general`; an `echo-test` room is always added), the client certificate
+  name (one certificate may be shared by all machines).
+
+Then it installs the packages, builds, and sets up:
+
+| What | Where |
+|---|---|
+| programs | `/usr/local/bin/conference-{server,admin,client-gui}` |
+| server key + certificate (RSA-4096, 10 years), `db.sqlite`, client certificates | `/var/lib/conference/` (user `conference`, private) |
+| service | `conference-server.service` (runs as `conference`, started at boot) |
+| chat | Prosody, `/etc/prosody/conf.d/conference.cfg.lua` |
+| firewall | ufw rules for the client networks, if ufw is active |
+| client bundle | `~/conference-bundles/<name>.tar.gz` |
+
+**Client machines:** copy the bundle (it contains the client's private key)
+and run, from a checkout of the repository on that machine:
+
+```sh
+scripts/install.sh client ~/clients.tar.gz     # asks the server address and your name
+conference-client-gui                          # or "Conference" in the menu
+```
+
+**Other commands:**
+
+```sh
+scripts/install.sh add-client laptop   # one more certificate + bundle (on the server)
+scripts/install.sh update              # after git pull: rebuild, install, migrate, restart
+scripts/install.sh server              # again: change addresses/networks (answers are remembered)
+```
+
+Every question can be answered by an option (`--listen 10.10.0.5`,
+`--networks 10.10.0.0/24`, `--local-client`, `--name Ivan`, `--yes`, ...;
+`scripts/install.sh --help`).
+
+**Moving a manual setup to the installer** (e.g. the server set up with the
+steps below, using `certs/` in the repository): `scripts/install.sh server`
+offers to import `certs/` (server certificate, database, client
+certificates). The server pin stays the same, so existing clients keep
+working; the originals are left in place. The installer replaces
+`conference-server.service` (now running as user `conference` from
+`/usr/local/bin`) and the Prosody include.
+
+Admin commands then run as the service user:
+`sudo -u conference conference-admin /var/lib/conference/db.sqlite room list`.
+
 ## 1. What runs where
 
 | Component | Program | Port | Purpose |
@@ -100,7 +167,7 @@ Use absolute paths: the server may be started from another directory.
 | Key | Default | Meaning |
 |---|---|---|
 | `cert_path`, `key_path` | — (required) | server certificate and key |
-| `bind_ip` | all IPv4 addresses | address to listen on (`--bind-ip` overrides) |
+| `bind_ip` | all IPv4 addresses | address(es) to listen on, comma-separated, e.g. `10.10.0.5,127.0.0.1` (`--bind-ip` overrides) |
 | `control_port` | 8443 | control port (`--control-port` overrides) |
 | `io_threads` | 0 = number of CPUs | network worker threads |
 | `xmpp_domain` | empty = chat off | chat domain, e.g. `conference.lan` |

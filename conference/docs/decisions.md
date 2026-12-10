@@ -728,3 +728,32 @@ the client.
   posted to the GLib thread and released there. `GstRuntime::invoke` runs
   inline once the GLib thread has stopped (a dropped post at shutdown).
   `test_camera`: 30/30 runs pass (was hanging 2 in 8).
+
+## Install script (M9) — 2026-12-10
+
+- **One script, from source** (`scripts/install.sh`), not .deb packages: the
+  client must be built with the server pin compiled in, so a binary package
+  per server would be needed anyway; building on the target also matches its
+  library versions (Ubuntu 22.04 vs Debian 13).
+- **Layout:** programs in `/usr/local/bin`; server data in
+  `/var/lib/conference` owned by a system user `conference` (the service no
+  longer runs as a login user; systemd hardening: ProtectSystem=strict,
+  ProtectHome, ReadWritePaths=the data dir only).
+- **Networks are asked, not guessed:** the script lists the machine's
+  addresses; the server (`bind_ip`, now a comma-separated list — one acceptor
+  per address) and Prosody listen only on the chosen ones (+127.0.0.1 for a
+  local client); client networks default to the chosen addresses' networks.
+- **Client bundle** (`tar.gz`, mode 600): server pin, client certificate +
+  key, server addresses. A client machine needs only the repository and the
+  bundle.
+- **Server certificate validity 10 years** (was 1): clients pin the key, so
+  renewing means rebuilding every client; `gen_cert.sh` takes several
+  addresses and `CERT_DAYS`.
+- **Import of a manual setup** (`certs/`): keeps the pin, migrates the DB.
+- Answers are stored in `/var/lib/conference/install.conf` (key=value, read
+  with sed, never sourced) and are the defaults of the next run.
+- Tested with `CONF_INSTALL_NO_SYSTEM=1 CONF_INSTALL_ROOT=...` (no apt, sudo,
+  systemd, Prosody, ufw): fresh install, import, add-client, update, client
+  from bundle, both clients connect to the installed server on two listen
+  addresses. The system parts (apt, useradd, systemd, Prosody, ufw) are not
+  covered by that test.

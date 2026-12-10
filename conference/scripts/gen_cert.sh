@@ -25,8 +25,20 @@
 # Usage: ./gen_cert.sh [output-dir] [server-ip]
 set -euo pipefail
 
+# Usage: gen_cert.sh [out-dir] [ip[,ip...]]   (CERT_DAYS=N, default 365)
+# The addresses go into subjectAltName. Clients check the key pin, not the
+# name, so the addresses are informational.
 OUT="${1:-certs}"
 IP="${2:-127.0.0.1}"
+DAYS="${CERT_DAYS:-365}"
+case "$DAYS" in ''|*[!0-9]*) echo "invalid CERT_DAYS: $DAYS" >&2; exit 2 ;; esac
+SAN=""
+IFS=',' read -r -a _ips <<< "$IP"
+for a in "${_ips[@]}"; do
+  a="${a// /}"
+  case "$a" in ''|*[!0-9a-fA-F:.]*) echo "invalid address: '$a'" >&2; exit 2 ;; esac
+  SAN="${SAN:+$SAN,}IP:$a"
+done
 mkdir -p "$OUT"
 
 KEY="$OUT/server.key"
@@ -34,9 +46,9 @@ CERT="$OUT/server.crt"
 PIN="$OUT/server.pin"
 
 openssl req -x509 -newkey rsa:4096 -sha384 \
-  -keyout "$KEY" -out "$CERT" -days 365 -nodes \
+  -keyout "$KEY" -out "$CERT" -days "$DAYS" -nodes \
   -subj "/CN=conference-server" \
-  -addext "subjectAltName=IP:${IP}" \
+  -addext "subjectAltName=${SAN}" \
   -addext "keyUsage=digitalSignature" \
   -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1
 

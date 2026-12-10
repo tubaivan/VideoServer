@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
   }
   if (opts.help) {
     std::cout
-        << "usage: conference-server --db FILE [--bind-ip IP] "
+        << "usage: conference-server --db FILE [--bind-ip IP[,IP...]] "
            "[--control-port P] [--io-threads N] [--cert F] [--key F] "
            "[--verbose]\n";
     return 0;
