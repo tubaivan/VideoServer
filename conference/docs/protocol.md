@@ -55,7 +55,7 @@ Defined in `common/protocol.hpp` (`MessageType` / `to_string` / `from_string`):
 ### `welcome`
 
 ```json
-{ "name": "alice", "server": "0.5.0-M4",
+{ "name": "alice", "server": "1.0.0",
   "chat": { "domain": "conference.lan", "muc": "rooms.conference.lan",
             "port": 5222, "host": "" } }
 ```

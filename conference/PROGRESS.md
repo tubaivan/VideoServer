@@ -9,14 +9,15 @@
 > Paths: dev machine `~/VideoServer/conference/` (build dir `build-dev`,
 > local GUI build `build-client`); server 10.10.0.5 `/mnt/Main/VideoServer/conference/`
 > (build dir `build`). Repo: https://github.com/tubaivan/VideoServer
-> (GPL-3.0-or-later). Tags: `V0.1` (security + audio milestone), `V0.2` (chat).
+> (GPL-3.0-or-later). Tags: `V0.1` (security + audio milestone), `V0.2` (chat), `V1.0` (video:
+> screen sharing + cameras; first complete release).
 
 ## Build & test
 
 ```sh
 cd ~/VideoServer/conference
 cmake -B build-dev -G Ninja -DCONF_CLIENT_PIN=$(cat certs/server.pin) && cmake --build build-dev
-ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 25 suites pass
+ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 29 suites pass
 ```
 
 - `test_sfu` fails on GStreamer 1.26 (pre-existing, pure GStreamer; excluded).
@@ -35,11 +36,12 @@ ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 25 suites pass
 | **Security (2026-12-07)** | **DONE, deployed**: no elliptic curves anywhere (control TLS 1.3 ffdhe4096 + RSA-PSS, RSA ≥ 3072; DTLS DHE-RSA ffdhe4096 + RSA-4096 certs + SDP fingerprint check), mutual TLS with client certificates, per-client network lists |
 | **Stability + audio UX (2026-12-08)** | **DONE, deployed**: keepalive, strand per connection (no concurrent SSL), disconnect reasons in logs, mixer timestamp fix, mic/speaker sliders, push-to-talk mode, mute kept across joins, echo self-test rooms, saved levels/devices |
 | **Chat (2026-12-08)** | **DONE, deployed (`V0.2`)**: XMPP via Prosody + libstrophe, room chat, private messages, history |
-| M6 screen sharing | in progress: VP8 path + SFU spike (`test_video`, `test_sfu`) + presenter lease (`test_presenter`); server SFU wiring next |
-| M7 camera / M8 reliability / M9 deploy packaging | not started |
+| **M6 screen sharing (2026-12-09)** | **DONE, deployed**: fixed m-lines, switchable VP8 senders (no renegotiation), presenter lease, room view composited on the server (one VP8 encode per room) |
+| **M7 cameras (2026-12-10)** | **DONE, deployed (`V1.0`)**: V4L2 / RTP (h264, vp8, jpeg) / test sources, camera grid + presenter strip with names, GUI camera controls, `camera` in client.conf |
+| **GStreamer 1.20 + deadlock (2026-12-10)** | **DONE**: SSRC pinned in SDP on GStreamer < 1.22 (room view on Ubuntu 22.04 clients), peer released off streaming threads (fixed the intermittent test hang) |
+| M8 reliability / M9 deploy packaging | not started |
 
-Server version string still `0.5.0-M4` (`common/version.cpp`) — bump when
-convenient.
+Server version string: `1.0.0` (`common/version.cpp`), sent in `welcome`.
 
 **Deployed on 10.10.0.5** (Ubuntu 22.04: Qt 5.15.3, GStreamer 1.20, Prosody
 0.11/0.12 on Lua 5.2, libstrophe < 0.12): conference-server + Prosody (system
