@@ -444,7 +444,11 @@ void clog(const std::string& msg) {
   const int ms = static_cast<int>(
       duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000);
   std::tm tm{};
+#ifdef _WIN32
+  localtime_s(&tm, &t);
+#else
   localtime_r(&t, &tm);
+#endif
   char ts[32];
   std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm);
   std::fprintf(stderr, "[%s.%03d] %s\n", ts, ms, msg.c_str());

@@ -123,6 +123,4 @@ if(NOT CONF_CLIENT_ONLY)
   add_subdirectory(server)
 endif()
 add_subdirectory(client)
-if(NOT CONF_CLIENT_ONLY)
-  add_subdirectory(tests)
-endif()
+add_subdirectory(tests)   # client-only builds get the portable subset

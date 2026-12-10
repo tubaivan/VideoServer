@@ -20,7 +20,6 @@
 #include "net.hpp"
 #include "test_support.hpp"
 
-#include <unistd.h>
 
 int main() {
   using namespace conf::net;
@@ -38,14 +37,14 @@ int main() {
   CHECK(cfd >= 0);
 
   // Accept and verify peer/local addresses.
-  int afd = accept(lfd, nullptr, nullptr);
+  int afd = static_cast<int>(accept(lfd, nullptr, nullptr));
   CHECK(afd >= 0);
   CHECK_EQ(tcp_peer_ip(afd), "127.0.0.1");
   CHECK_EQ(tcp_peer_ip(cfd), "127.0.0.1");
 
-  close(afd);
-  close(cfd);
-  close(lfd);
+  close_socket(afd);
+  close_socket(cfd);
+  close_socket(lfd);
 
   // Connecting with an unavailable source IP fails closed.
   CHECK_THROWS_AS(tcp_connect("127.0.0.1", port, "192.0.2.99"),
@@ -55,7 +54,7 @@ int main() {
   {
     int l2 = tcp_listen("127.0.0.1", 0);
     std::uint16_t p2 = tcp_local_port(l2);
-    close(l2);
+    close_socket(l2);
     CHECK_THROWS_AS(tcp_connect("127.0.0.1", p2, "127.0.0.1"),
                     std::runtime_error);
   }

@@ -18,6 +18,7 @@
 #include "tls_transport.hpp"
 
 #include "frame.hpp"
+#include "socket_compat.hpp"
 
 #include <openssl/err.h>
 
@@ -31,7 +32,7 @@ thread_local std::string t_last_io_error;
 }
 
 std::string ssl_failure_reason(SSL* ssl, int ret) {
-  const int saved_errno = errno;
+  const int saved_errno = net::last_socket_error();
   const int err = SSL_get_error(ssl, ret);
   std::string why;
   switch (err) {
@@ -50,10 +51,10 @@ std::string ssl_failure_reason(SSL* ssl, int ret) {
         why = std::string("TLS/system error: ") + buf;
       } else if (saved_errno == 0) {
         why = "connection closed by peer (TCP EOF)";
-      } else if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+      } else if (net::is_timeout_error(saved_errno)) {
         why = "timed out (no data within the socket timeout)";
       } else {
-        why = std::strerror(saved_errno);
+        why = net::socket_error_string(saved_errno);
       }
       break;
     case SSL_ERROR_SSL: {

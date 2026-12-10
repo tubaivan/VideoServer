@@ -29,7 +29,9 @@
 #include <openssl/params.h>
 #include <openssl/ssl.h>
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 
 #include <cctype>
 #include <cstdio>
@@ -57,6 +59,10 @@ std::vector<Handshake> g_handshakes;
 std::size_t g_contexts = 0;
 EVP_PKEY* g_dh = nullptr;  // ffdhe4096 parameters (one reference kept here)
 
+#ifndef _WIN32
+// Linux: our definitions below interpose OpenSSL's (exported from the
+// executable, see dtls_policy.dynlist); the real ones are the next in the
+// lookup order.
 SetCipherListFn real_set_cipher_list() {
   static SetCipherListFn fn = reinterpret_cast<SetCipherListFn>(
       dlsym(RTLD_NEXT, "SSL_CTX_set_cipher_list"));
@@ -76,14 +82,22 @@ DefaultVerifyPathsFn real_default_verify_paths() {
       dlsym(RTLD_NEXT, "SSL_CTX_set_default_verify_paths"));
   return fn;
 }
+#endif
 
 std::size_t g_tls_contexts = 0;  // guarded by g_mu
 
+#ifndef _WIN32
 SetVerifyFn real_set_verify() {
   static SetVerifyFn fn =
       reinterpret_cast<SetVerifyFn>(dlsym(RTLD_NEXT, "SSL_set_verify"));
   return fn;
 }
+#else
+// Windows: not hooked yet (the import-table hooks come next). Nothing calls
+// the policy, and install() refuses, so media cannot start without it.
+SetVerifyFn real_set_verify() { return nullptr; }
+SetCipherListFn real_set_cipher_list() { return nullptr; }
+#endif
 
 // SSL ex_data slot holding GStreamer's original verify callback (heap
 // SSL_verify_cb, freed with the SSL).
@@ -304,6 +318,12 @@ bool cipher_allowed(const std::string& cipher) {
   return false;
 }
 
+#ifdef _WIN32
+void install() {
+  throw std::runtime_error(
+      "DTLS no-EC policy is not implemented on Windows yet: media disabled");
+}
+#else
 void install() {
   // The plugin resolves SSL_CTX_set_cipher_list through the global symbol
   // scope; it only reaches our definition if the executable exports it.
@@ -346,6 +366,7 @@ void install() {
   if (!dh_params_locked())
     throw std::runtime_error("DTLS policy: cannot create ffdhe4096 parameters");
 }
+#endif
 
 std::vector<Handshake> handshakes() {
   std::lock_guard<std::mutex> lk(g_mu);
@@ -364,6 +385,7 @@ std::size_t contexts_configured() {
 
 }  // namespace conf::media::dtls_policy
 
+#ifndef _WIN32
 // Interposed OpenSSL entry point: on DTLS connections (GStreamer's), wrap the
 // verify callback with the SDP-fingerprint check; anything else (our control
 // channel) is passed through unchanged.
@@ -427,3 +449,4 @@ extern "C" int SSL_CTX_set_default_verify_paths(SSL_CTX* ctx) {
   }
   return r;
 }
+#endif  // !_WIN32

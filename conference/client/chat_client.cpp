@@ -17,6 +17,7 @@
 
 #include "chat_client.hpp"
 
+#include "socket_compat.hpp"
 #include "tls.hpp"
 
 #include <openssl/bio.h>
@@ -375,7 +376,7 @@ void conn_handler(xmpp_conn_t* conn, xmpp_conn_event_t status, int error,
   } else if (stream_error && stream_error->text) {
     impl->detail = std::string("stream error: ") + stream_error->text;
   } else if (error != 0) {
-    impl->detail = std::string("connection failed: ") + std::strerror(error);
+    impl->detail = std::string("connection failed: ") + net::socket_error_string(error);
   } else {
     impl->detail = "disconnected";
   }

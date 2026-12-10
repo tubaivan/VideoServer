@@ -90,10 +90,17 @@ struct ClientConfig {
 };
 
 // Resolve a client credential path: `configured` if non-empty, otherwise
-// $XDG_CONFIG_HOME/conference/<file> (default ~/.config/conference/<file>).
+// $XDG_CONFIG_HOME/conference/<file> (default ~/.config/conference/<file>);
+// on Windows %APPDATA%\conference\<file>.
 inline std::string default_client_file(const std::string& configured,
                                        const std::string& file) {
   if (!configured.empty()) return configured;
+#ifdef _WIN32
+  if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata)
+    return std::string(appdata) + "\\conference\\" + file;
+  const char* profile = std::getenv("USERPROFILE");
+  return std::string(profile ? profile : ".") + "\\conference\\" + file;
+#endif
   const char* xdg = std::getenv("XDG_CONFIG_HOME");
   if (xdg && *xdg) return std::string(xdg) + "/conference/" + file;
   const char* home = std::getenv("HOME");

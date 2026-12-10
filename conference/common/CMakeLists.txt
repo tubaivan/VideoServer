@@ -25,6 +25,7 @@ add_library(conference-common STATIC
   tls.cpp
   tls_transport.cpp
   net.cpp
+  socket_compat.cpp
   thread_pool.cpp
   settings.cpp
   async_tls.cpp
@@ -72,6 +73,12 @@ endif()
 # Media-plane DTLS policy (no elliptic curves): every executable that links
 # conference-common exports SSL_CTX_set_cipher_list so GStreamer's dtls plugin
 # binds to the hook in media/dtls_policy.cpp. dlsym needs libdl on older glibc.
+if(WIN32)
+  # Winsock (our sockets, Boost.Asio); Windows 10 APIs (WSAPoll, inet_pton).
+  target_link_libraries(conference-common PUBLIC ws2_32 mswsock)
+  target_compile_definitions(conference-common PUBLIC
+    _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
 if(NOT WIN32)
   target_link_libraries(conference-common PUBLIC ${CMAKE_DL_LIBS})
   target_link_options(conference-common INTERFACE

@@ -25,9 +25,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
+#include "test_net_pair.hpp"
 
 #include <atomic>
 #include <cctype>
@@ -58,11 +56,15 @@ CertKey make_cert(EVP_PKEY* key = nullptr) {
   X509_gmtime_adj(X509_get_notBefore(ck.cert), 0);
   X509_gmtime_adj(X509_get_notAfter(ck.cert), 3600L * 24 * 365);
   X509_set_pubkey(ck.cert, ck.key);
-  X509_NAME* name = X509_get_subject_name(ck.cert);
+  // Build the name separately: OpenSSL 4 returns the certificate's own name
+  // as const.
+  X509_NAME* name = X509_NAME_new();
   X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                              reinterpret_cast<const unsigned char*>("conf-test"),
                              -1, -1, 0);
+  X509_set_subject_name(ck.cert, name);
   X509_set_issuer_name(ck.cert, name);
+  X509_NAME_free(name);
   X509_sign(ck.cert, ck.key, EVP_sha256());
   return ck;
 }
@@ -78,17 +80,8 @@ enum Policy { kNone = 0, kServer = 1, kClient = 2, kBoth = 3 };
 
 Handshake run_handshake(X509* cert, EVP_PKEY* key, const std::string& pin,
                         int policy = kBoth) {
-  int sv[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return {false, false, {}};
-
-  // Guard against a hang if either side stalls.
-  struct timeval tv;
-  tv.tv_sec = 5;
-  tv.tv_usec = 0;
-  setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  setsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-  setsockopt(sv[1], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  setsockopt(sv[1], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  int sv[2];  // with 5 s timeouts against a stalled side
+  if (!test_support::tcp_pair(sv)) return {false, false, {}};
 
   std::atomic<bool> client_ok{false};
   std::atomic<bool> server_ok{false};
@@ -133,8 +126,8 @@ Handshake run_handshake(X509* cert, EVP_PKEY* key, const std::string& pin,
 
   server.join();
   client.join();
-  close(sv[0]);
-  close(sv[1]);
+  conf::net::close_socket(sv[0]);
+  conf::net::close_socket(sv[1]);
   return {client_ok, server_ok, group};
 }
 
@@ -245,12 +238,7 @@ int main() {
   // Policy: a peer that only offers EC groups cannot connect
   {
     int sv[2];
-    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    struct timeval tv{5, 0};
-    for (int fd : sv) {
-      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-      setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    }
+    CHECK(test_support::tcp_pair(sv));
     std::atomic<bool> srv_ok{false}, cli_ok{false};
     std::thread srv([&] {
       SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
@@ -275,8 +263,8 @@ int main() {
     });
     srv.join();
     cli.join();
-    close(sv[0]);
-    close(sv[1]);
+    conf::net::close_socket(sv[0]);
+    conf::net::close_socket(sv[1]);
     CHECK(!srv_ok);
     CHECK(!cli_ok);
   }

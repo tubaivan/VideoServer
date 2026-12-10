@@ -20,7 +20,7 @@
 // Small TCP socket helpers (IPv4/IPv6). Used by the server listener and the
 // client's source-IP-bound connect.
 
-#include <sys/socket.h>
+#include "socket_compat.hpp"
 
 #include <cstdint>
 #include <string>

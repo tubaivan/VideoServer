@@ -17,7 +17,7 @@
 
 #include "validation.hpp"
 
-#include <arpa/inet.h>
+#include "socket_compat.hpp"  // inet_pton / inet_ntop
 
 #include <cstring>
 

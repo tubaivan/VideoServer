@@ -18,12 +18,11 @@
 #include "client.hpp"
 
 #include "net.hpp"
+#include "socket_compat.hpp"
 #include "tls_transport.hpp"
 
 #include <openssl/ssl.h>
 
-#include <poll.h>
-#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -66,7 +65,7 @@ void ConferenceClient::connect() {
   if (SSL_connect(ssl_) != 1) {
     SSL_free(ssl_);
     ssl_ = nullptr;
-    ::close(fd_);
+    net::close_socket(fd_);
     fd_ = -1;
     throw std::runtime_error(
         "TLS handshake failed (pin mismatch or server unavailable)");
@@ -98,8 +97,8 @@ bool ConferenceClient::wait_readable(int timeout_ms) {
     std::lock_guard<std::mutex> lk(io_mutex_);
     if (SSL_pending(ssl_) > 0) return true;
   }
-  pollfd p{fd_, POLLIN, 0};
-  return ::poll(&p, 1, timeout_ms) != 0;  // >0 readable/error, <0 EINTR etc.
+  // >0 readable/error, <0 EINTR etc.
+  return net::wait_readable(fd_, timeout_ms) != 0;
 }
 
 bool ConferenceClient::receive(Message& out) {
@@ -113,8 +112,7 @@ bool ConferenceClient::receive(Message& out) {
       pending = SSL_pending(ssl_) > 0;
     }
     if (!pending) {
-      pollfd p{fd_, POLLIN, 0};
-      int r = ::poll(&p, 1, 10000);
+      int r = net::wait_readable(fd_, 10000);
       if (r == 0) {
         set_error("read: timed out (no data from the server for 10 s)");
         return false;
@@ -285,7 +283,7 @@ bool ConferenceClient::route_media(const Message& msg) {
 
 void ConferenceClient::shutdown() {
   if (fd_ >= 0) {
-    ::shutdown(fd_, SHUT_RDWR);
+    net::shutdown_socket(fd_);
   }
 }
 
@@ -295,7 +293,7 @@ void ConferenceClient::close() {
     ssl_ = nullptr;
   }
   if (fd_ >= 0) {
-    ::close(fd_);
+    net::close_socket(fd_);
     fd_ = -1;
   }
 }

@@ -67,8 +67,26 @@ bool parse_port(const std::string& s, std::uint16_t& out) {
   return true;
 }
 
+// Path separators: '/' everywhere, also '\\' on Windows.
+#ifdef _WIN32
+constexpr const char* kSeparators = "/\\";
+#else
+constexpr const char* kSeparators = "/";
+#endif
+
+bool is_absolute(const std::string& p) {
+  if (!p.empty() && p.front() == '/') return true;
+#ifdef _WIN32
+  if (p.size() >= 3 && std::isalpha(static_cast<unsigned char>(p[0])) &&
+      p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
+    return true;  // C:\...
+  if (p.size() >= 2 && p[0] == '\\' && p[1] == '\\') return true;  // \\server
+#endif
+  return false;
+}
+
 std::string dir_of(const std::string& path) {
-  std::size_t slash = path.rfind('/');
+  std::size_t slash = path.find_last_of(kSeparators);
   if (slash == std::string::npos) return ".";
   return slash == 0 ? "/" : path.substr(0, slash);
 }
@@ -76,10 +94,14 @@ std::string dir_of(const std::string& path) {
 // "~/x" -> $HOME/x; relative -> relative to `base_dir`; absolute unchanged.
 std::string resolve_path(const std::string& p, const std::string& base_dir) {
   if (p.rfind("~/", 0) == 0) {
+#ifdef _WIN32
+    const char* home = std::getenv("USERPROFILE");
+#else
     const char* home = std::getenv("HOME");
+#endif
     return std::string(home ? home : ".") + p.substr(1);
   }
-  if (!p.empty() && p.front() == '/') return p;
+  if (is_absolute(p)) return p;
   return base_dir + "/" + p;
 }
 

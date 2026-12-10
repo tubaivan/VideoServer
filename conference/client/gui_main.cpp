@@ -28,7 +28,9 @@
 
 #include <csignal>
 #include <cstdio>
+#ifndef _WIN32
 #include <execinfo.h>
+#endif
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -37,9 +39,11 @@
 namespace {
 void crash_handler(int sig) {
   std::fprintf(stderr, "[client] CRASH: signal %d\n", sig);
+#ifndef _WIN32
   void* buf[64];
   int n = backtrace(buf, 64);
   backtrace_symbols_fd(buf, n, 2);
+#endif
   std::signal(sig, SIG_DFL);
   std::raise(sig);
 }
@@ -48,7 +52,9 @@ void crash_handler(int sig) {
 int main(int argc, char** argv) {
   std::signal(SIGSEGV, crash_handler);
   std::signal(SIGABRT, crash_handler);
+#ifdef SIGPIPE
   std::signal(SIGPIPE, SIG_IGN);
+#endif
 
   QApplication app(argc, argv);
 

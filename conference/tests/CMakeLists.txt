@@ -18,6 +18,21 @@
 # Unit tests. Each unit under test has its own executable that links
 # conference-common and uses the dependency-free harness test_support.hpp.
 
+# Client-only builds (Windows): the tests that need no server, no Linux-only
+# tools and no media devices; run with wine (scripts/win/run_tests.sh).
+if(CONF_CLIENT_ONLY)
+  foreach(_t test_protocol test_frame test_message test_tls test_validation
+             test_net)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE conference-common)
+  endforeach()
+  if(WIN32)
+    add_executable(test_win_paths test_win_paths.cpp)
+    target_link_libraries(test_win_paths PRIVATE conference-client-lib)
+  endif()
+  return()
+endif()
+
 add_executable(test_protocol test_protocol.cpp)
 target_link_libraries(test_protocol PRIVATE conference-common)
 

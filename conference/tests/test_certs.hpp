@@ -28,7 +28,13 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#ifdef _WIN32
+#include <process.h>
+#define CONF_TEST_GETPID _getpid
+#else
 #include <unistd.h>
+#define CONF_TEST_GETPID ::getpid
+#endif
 
 #include <cstdio>
 #include <stdexcept>
@@ -60,14 +66,16 @@ inline void make_identity(Identity& id, const std::string& prefix) {
   X509_gmtime_adj(X509_get_notBefore(cert), 0);
   X509_gmtime_adj(X509_get_notAfter(cert), 3600L * 24 * 365);
   X509_set_pubkey(cert, key);
-  X509_NAME* name = X509_get_subject_name(cert);
+  X509_NAME* name = X509_NAME_new();  // OpenSSL 4: the cert's own is const
   X509_NAME_add_entry_by_txt(
       name, "CN", MBSTRING_ASC,
       reinterpret_cast<const unsigned char*>(prefix.c_str()), -1, -1, 0);
+  X509_set_subject_name(cert, name);
   X509_set_issuer_name(cert, name);
+  X509_NAME_free(name);
   X509_sign(cert, key, EVP_sha256());
 
-  const std::string base = prefix + "-" + std::to_string(::getpid());
+  const std::string base = prefix + "-" + std::to_string(CONF_TEST_GETPID());
   id.crt = base + ".crt";
   id.key = base + ".key";
   FILE* f = std::fopen(id.crt.c_str(), "wb");

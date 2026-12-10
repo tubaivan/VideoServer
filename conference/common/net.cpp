@@ -17,29 +17,13 @@
 
 #include "net.hpp"
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
+#ifndef _WIN32
 #include <sys/time.h>
-#include <unistd.h>
+#endif
 
-#include <csignal>
 #include <stdexcept>
 
 namespace conf::net {
-
-namespace {
-// Ensure SIGPIPE is ignored process-wide before any socket write: a write to a
-// peer that already closed its connection must return EPIPE, not kill us. This
-// runs once (idempotent) on the first socket setup, which always precedes I/O.
-void ignore_sigpipe() {
-  static const bool once = [] {
-    std::signal(SIGPIPE, SIG_IGN);
-    return true;
-  }();
-  (void)once;
-}
-}  // namespace
 
 std::string sockaddr_to_ip(const sockaddr* sa) {
   char buf[INET6_ADDRSTRLEN] = {0};
@@ -56,7 +40,7 @@ std::string sockaddr_to_ip(const sockaddr* sa) {
 }
 
 int tcp_listen(const std::string& ip, std::uint16_t port) {
-  ignore_sigpipe();
+  init_sockets();  // WSAStartup / SIGPIPE ignored, once
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -73,13 +57,14 @@ int tcp_listen(const std::string& ip, std::uint16_t port) {
     fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0) continue;
     int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&one), sizeof(one));
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 &&
         listen(fd, SOMAXCONN) == 0) {
       freeaddrinfo(res);
       return fd;
     }
-    close(fd);
+    close_socket(fd);
   }
   freeaddrinfo(res);
   throw std::runtime_error("cannot bind/listen on " + ip + ":" +
@@ -88,7 +73,7 @@ int tcp_listen(const std::string& ip, std::uint16_t port) {
 
 int tcp_connect(const std::string& server_ip, std::uint16_t port,
                 const std::string& source_ip) {
-  ignore_sigpipe();
+  init_sockets();  // WSAStartup / SIGPIPE ignored, once
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -110,13 +95,13 @@ int tcp_connect(const std::string& server_ip, std::uint16_t port,
       addrinfo* sres = nullptr;
       if (getaddrinfo(source_ip.c_str(), nullptr, &sh, &sres) != 0 || !sres) {
         if (sres) freeaddrinfo(sres);
-        close(fd);
+        close_socket(fd);
         continue;
       }
       int b = bind(fd, sres->ai_addr, sres->ai_addrlen);
       freeaddrinfo(sres);
       if (b != 0) {
-        close(fd);
+        close_socket(fd);
         continue;
       }
     }
@@ -125,7 +110,7 @@ int tcp_connect(const std::string& server_ip, std::uint16_t port,
       freeaddrinfo(res);
       return fd;
     }
-    close(fd);
+    close_socket(fd);
   }
   freeaddrinfo(res);
   throw std::runtime_error("cannot connect to " + server_ip + ":" +
@@ -158,11 +143,20 @@ std::string tcp_peer_ip(int fd) {
 }
 
 void set_socket_timeouts(int fd, int seconds) {
+#ifdef _WIN32
+  // Winsock takes a DWORD in milliseconds.
+  const DWORD ms = static_cast<DWORD>(seconds) * 1000;
+  setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_RCVTIMEO,
+             reinterpret_cast<const char*>(&ms), sizeof(ms));
+  setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_SNDTIMEO,
+             reinterpret_cast<const char*>(&ms), sizeof(ms));
+#else
   struct timeval tv;
   tv.tv_sec = seconds;
   tv.tv_usec = 0;
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
 }
 
 }  // namespace conf::net
