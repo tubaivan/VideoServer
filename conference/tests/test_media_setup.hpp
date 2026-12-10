@@ -43,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -124,9 +125,13 @@ struct MC {
   std::atomic<double> energy{0.0};
   std::atomic<long long> count{0};
   std::atomic<int> speaking_updates{0};  // "speaking:true" participant updates seen
+  std::atomic<int> screen_grants{0};     // screen.grant received
+  std::atomic<int> errors{0};            // error messages received
 
+  // `setup` runs after hello and before media/join (e.g. video callbacks).
   MC(conf::ClientConfig cfg, const std::string& name, const std::string& wave,
-     const std::string& room)
+     const std::string& room,
+     const std::function<void(conf::ConferenceClient&)>& setup = nullptr)
       : c(std::make_unique<conf::ConferenceClient>(cfg)) {
     c->connect();
     conf::Message hello;
@@ -136,6 +141,7 @@ struct MC {
     conf::Message welcome;
     c->receive(welcome);
 
+    if (setup) setup(*c);
     c->start_media([this](GstSample* s) {
       GstBuffer* b = gst_sample_get_buffer(s);
       GstMapInfo m;
@@ -158,6 +164,8 @@ struct MC {
       for (;;) {
         conf::Message m;
         if (!c->receive(m)) break;
+        if (m.type == conf::MessageType::ScreenGrant) ++screen_grants;
+        if (m.type == conf::MessageType::Error) ++errors;
         if (m.type == conf::MessageType::ParticipantUpdate &&
             m.payload.contains("speaking") &&
             m.payload["speaking"].is_boolean() &&

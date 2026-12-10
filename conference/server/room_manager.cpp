@@ -192,6 +192,13 @@ bool RoomManager::join(const std::string& id, const std::string& room_name,
                    {"muted", participants_[pid].muted}});
   }
   snap.payload["participants"] = arr;
+  // Who is presenting, so a late joiner knows whose screen the view shows.
+  if (!room->presenter.empty()) {
+    auto pr = participants_.find(room->presenter);
+    snap.payload["presenter"] = {
+        {"id", room->presenter},
+        {"name", pr != participants_.end() ? pr->second.name : std::string()}};
+  }
   p.send(snap);
 
   // Update to the other members.

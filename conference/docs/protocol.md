@@ -60,6 +60,11 @@ Defined in `common/protocol.hpp` (`MessageType` / `to_string` / `from_string`):
             "port": 5222, "host": "" } }
 ```
 
+`participant.snapshot` (sent on `room.join`) also carries
+`"presenter": {"id": ..., "name": ...}` when someone in the room holds the
+screen-sharing lease; changes arrive as `participant.update` with event
+`presenter` / `presenter_leave`.
+
 `chat` is present only when the server has `xmpp_domain` configured. The
 client logs in anonymously to `domain` on `host:port` (`host` empty = the
 address it used for this control connection), verifies the XMPP server's

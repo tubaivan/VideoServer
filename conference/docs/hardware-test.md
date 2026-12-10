@@ -194,6 +194,15 @@ conference-client-gui --print-config            # show the effective settings
 
 The server pin cannot be set in the config file; it stays compiled in.
 
+### Screen sharing
+
+The middle of the window shows the room view (1280x720, 10 fps), the same
+for everyone in the room. **Share screen** asks the server for the presenter
+lease (one presenter per room); when granted, your X11 screen is captured and
+shown to the room, and the button becomes **Stop sharing**. The label above
+the view says who is sharing. Leaving the room or disconnecting stops it.
+Capture uses `ximagesrc` (X11; Wayland is not supported yet).
+
 ### Chat
 
 When the server has chat configured (section 5a, `xmpp_domain`), the right

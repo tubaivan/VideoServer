@@ -160,6 +160,55 @@ void ConferenceClient::recreate_media() {
     peer_->enable_audio_receive(audio_fn_);
     if (!audio_wave_.empty()) peer_->add_audio_source(audio_wave_);
   }
+
+  // Video channels (see WebRtcPeer: m-line 1 room view, 2 screen).
+  if (room_view_fn_)
+    peer_->set_video_receiver(media::WebRtcPeer::kMlineRoomView, room_view_fn_);
+  if (screen_send_) {
+    peer_->attach_video_sender(media::WebRtcPeer::kMlineScreen, kScreenWidth,
+                               kScreenHeight, kScreenFps);
+    std::string src;
+    {
+      std::lock_guard<std::mutex> lk(peer_mutex_);
+      src = screen_source_;
+    }
+    if (!src.empty())
+      peer_->set_video_source(media::WebRtcPeer::kMlineScreen, src);
+  }
+  if (camera_send_) {
+    peer_->attach_video_sender(media::WebRtcPeer::kMlineCamera, kCameraWidth,
+                               kCameraHeight, kCameraFps);
+    std::string src;
+    {
+      std::lock_guard<std::mutex> lk(peer_mutex_);
+      src = camera_source_;
+    }
+    if (!src.empty())
+      peer_->set_video_source(media::WebRtcPeer::kMlineCamera, src);
+  }
+}
+
+void ConferenceClient::enable_camera_send() { camera_send_ = true; }
+
+void ConferenceClient::set_camera_source(const std::string& source) {
+  std::lock_guard<std::mutex> lk(peer_mutex_);
+  camera_source_ = source;
+  if (peer_ && camera_send_)
+    peer_->set_video_source(media::WebRtcPeer::kMlineCamera, source);
+}
+
+void ConferenceClient::set_room_view_callback(
+    media::WebRtcPeer::VideoBufferFn fn) {
+  room_view_fn_ = std::move(fn);
+}
+
+void ConferenceClient::enable_screen_send() { screen_send_ = true; }
+
+void ConferenceClient::set_screen_source(const std::string& source) {
+  std::lock_guard<std::mutex> lk(peer_mutex_);
+  screen_source_ = source;
+  if (peer_ && screen_send_)
+    peer_->set_video_source(media::WebRtcPeer::kMlineScreen, source);
 }
 
 void ConferenceClient::start_media(media::WebRtcPeer::AudioBufferFn fn) {

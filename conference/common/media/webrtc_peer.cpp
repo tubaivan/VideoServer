@@ -278,6 +278,48 @@ void WebRtcPeer::add_video_receive_channel(int mline, VideoBufferFn fn) {
   });
 }
 
+GstElement* WebRtcPeer::add_encoded_video_sender(int mline, int width,
+                                                 int height, int fps) {
+  GstElement* appsrc = nullptr;
+  rt_.invoke([&] {
+    appsrc = gst_element_factory_make("appsrc", nullptr);
+    GstElement* pay = gst_element_factory_make("rtpvp8pay", nullptr);
+    if (!appsrc || !pay) return;
+    GstCaps* caps = gst_caps_new_simple(
+        "video/x-vp8", "width", G_TYPE_INT, width, "height", G_TYPE_INT,
+        height, "framerate", GST_TYPE_FRACTION, fps, 1, nullptr);
+    // Live, stamped on push (the frames come from another pipeline).
+    g_object_set(appsrc, "caps", caps, "is-live", TRUE, "format",
+                 GST_FORMAT_TIME, "do-timestamp", TRUE, "max-bytes",
+                 G_GUINT64_CONSTANT(4000000), nullptr);
+    gst_caps_unref(caps);
+    g_object_set(pay, "pt", kVideoPtBase + mline, nullptr);
+    gst_util_set_object_arg(G_OBJECT(pay), "picture-id-mode", "15-bit");
+    gst_bin_add_many(GST_BIN(pipeline_), appsrc, pay, nullptr);
+    gst_element_link(appsrc, pay);
+    const std::string pad_name = "sink_" + std::to_string(mline);
+    GstPad* wsink = gst_element_request_pad_simple(webrtc_, pad_name.c_str());
+    GstPad* psrc = gst_element_get_static_pad(pay, "src");
+    if (!wsink || gst_pad_link(psrc, wsink) != GST_PAD_LINK_OK)
+      g_printerr("webrtc_peer: cannot link encoded video to %s\n",
+                 pad_name.c_str());
+    gst_object_unref(psrc);
+    if (wsink) {
+      GstWebRTCRTPTransceiver* trans = nullptr;
+      g_object_get(wsink, "transceiver", &trans, nullptr);
+      if (trans) {
+        g_object_set(trans, "direction",
+                     GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY, nullptr);
+        gst_object_unref(trans);
+      }
+      gst_object_unref(wsink);
+    }
+    gst_element_sync_state_with_parent(pay);
+    gst_element_sync_state_with_parent(appsrc);
+  });
+  return appsrc;
+}
+
 void WebRtcPeer::set_video_receiver(int mline, VideoBufferFn fn) {
   rt_.invoke([this, mline, fn = std::move(fn)]() mutable {
     video_receivers_[mline] = std::move(fn);
@@ -408,35 +450,147 @@ void WebRtcPeer::remove_source_branch(VideoSender& vs) {
   }
 }
 
+namespace {
+
+// decodebin "pad-added": link the decoded video to the normalizer.
+void link_decoded(GstElement*, GstPad* pad, gpointer head) {
+  GstCaps* caps = gst_pad_get_current_caps(pad);
+  if (!caps) caps = gst_pad_query_caps(pad, nullptr);
+  const bool video =
+      caps && g_str_has_prefix(
+                  gst_structure_get_name(gst_caps_get_structure(caps, 0)),
+                  "video/");
+  if (caps) gst_caps_unref(caps);
+  if (!video) return;
+  GstPad* sink = gst_element_get_static_pad(GST_ELEMENT(head), "sink");
+  if (!gst_pad_is_linked(sink) && gst_pad_link(pad, sink) != GST_PAD_LINK_OK)
+    g_printerr("webrtc_peer: cannot link decoded video source\n");
+  gst_object_unref(sink);
+}
+
+struct RtpCodec {
+  const char* name;      // in the source string
+  const char* encoding;  // RTP encoding-name
+  const char* depay;
+  const char* parse;     // optional parser before decodebin
+  int payload;           // default payload type
+};
+constexpr RtpCodec kRtpCodecs[] = {
+    {"h264", "H264", "rtph264depay", "h264parse", 96},
+    {"vp8", "VP8", "rtpvp8depay", nullptr, 96},
+    {"jpeg", "JPEG", "rtpjpegdepay", nullptr, 26},
+};
+
+const RtpCodec* find_rtp_codec(const std::string& n) {
+  for (const auto& c : kRtpCodecs)
+    if (n == c.name) return &c;
+  return nullptr;
+}
+
+// "rtp:PORT[:CODEC]" -> port, codec. False if malformed.
+bool parse_rtp_source(const std::string& s, int& port, const RtpCodec*& codec) {
+  if (s.rfind("rtp:", 0) != 0) return false;
+  std::string rest = s.substr(4);
+  std::string codec_name = "h264";
+  if (std::size_t c = rest.find(':'); c != std::string::npos) {
+    codec_name = rest.substr(c + 1);
+    rest = rest.substr(0, c);
+  }
+  if (rest.empty() || rest.size() > 5 ||
+      rest.find_first_not_of("0123456789") != std::string::npos)
+    return false;
+  port = std::stoi(rest);
+  codec = find_rtp_codec(codec_name);
+  return port >= 1 && port <= 65535 && codec;
+}
+
+}  // namespace
+
+bool WebRtcPeer::is_valid_video_source(const std::string& s) {
+  if (s.empty() || s == "screen" || s == "test" || s.rfind("test:", 0) == 0)
+    return true;
+  if (s.rfind("v4l2:/dev/", 0) == 0 && s.size() > 10) return true;
+  int port = 0;
+  const RtpCodec* codec = nullptr;
+  return parse_rtp_source(s, port, codec);
+}
+
 void WebRtcPeer::apply_video_source(VideoSender& vs) {
   remove_source_branch(vs);
   if (vs.source.empty()) return;  // placeholder
 
-  GstElement* src = nullptr;
-  if (vs.source == "screen") {
-    src = gst_element_factory_make("ximagesrc", nullptr);
-    if (src) g_object_set(src, "use-damage", FALSE, "show-pointer", TRUE, nullptr);
-  } else {
-    src = gst_element_factory_make("videotestsrc", nullptr);
-    if (src) {
-      gst_util_set_object_arg(G_OBJECT(src), "pattern", "smpte");
+  // capture: statically linked elements; `dynamic` = ends in decodebin,
+  // whose video pad is linked to the normalizer when it appears.
+  std::vector<GstElement*> capture;
+  bool dynamic = false;
+  auto make = [&](const char* factory) {
+    GstElement* e = gst_element_factory_make(factory, nullptr);
+    if (e) capture.push_back(e);
+    return e;
+  };
+  bool ok = true;
+  const std::string& s = vs.source;
+  int port = 0;
+  const RtpCodec* codec = nullptr;
+  if (s == "screen") {
+    GstElement* src = make("ximagesrc");
+    if ((ok = src))
+      g_object_set(src, "use-damage", FALSE, "show-pointer", TRUE, nullptr);
+  } else if (s == "test" || s.rfind("test:", 0) == 0) {
+    GstElement* src = make("videotestsrc");
+    if ((ok = src)) {
+      gst_util_set_object_arg(G_OBJECT(src), "pattern",
+                              s == "test" ? "smpte" : s.substr(5).c_str());
       g_object_set(src, "is-live", TRUE, nullptr);
     }
+  } else if (s.rfind("v4l2:", 0) == 0) {
+    // Built-in / USB camera; decodebin handles MJPEG, YUYV, H.264, ...
+    GstElement* src = make("v4l2src");
+    ok = src && make("decodebin");
+    if (ok) g_object_set(src, "device", s.substr(5).c_str(), nullptr);
+    dynamic = true;
+  } else if (parse_rtp_source(s, port, codec)) {
+    // Plain RTP over UDP (e.g. an IP camera or ffmpeg/OBS sending to us).
+    GstElement* src = make("udpsrc");
+    GstElement* jb = make("rtpjitterbuffer");
+    GstElement* depay = make(codec->depay);
+    ok = src && jb && depay && (!codec->parse || make(codec->parse)) &&
+         make("decodebin");
+    if (ok) {
+      GstCaps* caps = gst_caps_new_simple(
+          "application/x-rtp", "media", G_TYPE_STRING, "video", "clock-rate",
+          G_TYPE_INT, 90000, "encoding-name", G_TYPE_STRING, codec->encoding,
+          "payload", G_TYPE_INT, codec->payload, nullptr);
+      g_object_set(src, "port", port, "caps", caps, nullptr);
+      gst_caps_unref(caps);
+      g_object_set(jb, "latency", 200u, nullptr);
+    }
+    dynamic = true;
+  } else {
+    ok = false;
   }
+
   std::vector<GstElement*> norm;
-  if (!src || !make_normalizer(vs, norm)) {
-    g_printerr("webrtc_peer: cannot create video source '%s'\n",
-               vs.source.c_str());
-    if (src) gst_object_unref(src);
+  if (!ok || !make_normalizer(vs, norm)) {
+    g_printerr("webrtc_peer: cannot create video source '%s'\n", s.c_str());
+    for (GstElement* e : capture) gst_object_unref(e);
+    for (GstElement* e : norm) gst_object_unref(e);
     return;
   }
-  vs.source_branch.push_back(src);
+  vs.source_branch = capture;
   vs.source_branch.insert(vs.source_branch.end(), norm.begin(), norm.end());
   for (GstElement* e : vs.source_branch) gst_bin_add(GST_BIN(pipeline_), e);
-  for (std::size_t i = 0; i + 1 < vs.source_branch.size(); ++i)
-    gst_element_link(vs.source_branch[i], vs.source_branch[i + 1]);
+  for (std::size_t i = 0; i + 1 < capture.size(); ++i)
+    gst_element_link(capture[i], capture[i + 1]);
+  if (dynamic)
+    g_signal_connect(capture.back(), "pad-added", G_CALLBACK(link_decoded),
+                     norm.front());
+  else
+    gst_element_link(capture.back(), norm.front());
+  for (std::size_t i = 0; i + 1 < norm.size(); ++i)
+    gst_element_link(norm[i], norm[i + 1]);
   vs.source_pad = gst_element_request_pad_simple(vs.selector, "sink_%u");
-  GstPad* last = gst_element_get_static_pad(vs.source_branch.back(), "src");
+  GstPad* last = gst_element_get_static_pad(norm.back(), "src");
   gst_pad_link(last, vs.source_pad);
   gst_object_unref(last);
   for (GstElement* e : vs.source_branch) gst_element_sync_state_with_parent(e);
@@ -869,6 +1023,19 @@ void WebRtcPeer::do_on_audio_pad(GstPad* pad) {
 }
 
 void WebRtcPeer::do_on_video_pad(GstPad* pad) {
+  if (!on_video_buffer_) {
+    // Nobody wants this video: terminate it without decoding. Leaving the pad
+    // unlinked returns NOT_LINKED into the shared (bundled) transport, which
+    // can stop the audio on the same connection too.
+    GstElement* sink = gst_element_factory_make("fakesink", nullptr);
+    g_object_set(sink, "sync", FALSE, "async", FALSE, nullptr);
+    gst_bin_add(GST_BIN(pipeline_), sink);
+    GstPad* sinkpad = gst_element_get_static_pad(sink, "sink");
+    gst_pad_link(pad, sinkpad);
+    gst_object_unref(sinkpad);
+    gst_element_sync_state_with_parent(sink);
+    return;
+  }
   GstElement* depay = gst_element_factory_make("rtpvp8depay", nullptr);
   GstElement* dec = gst_element_factory_make("vp8dec", nullptr);
   GstElement* conv = gst_element_factory_make("videoconvert", nullptr);

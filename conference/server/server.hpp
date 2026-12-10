@@ -30,6 +30,7 @@
 #include "async_tls.hpp"
 #include "media/gst_runtime.hpp"
 #include "media/pcm_mixer.hpp"
+#include "media/room_compositor.hpp"
 #include "room_manager.hpp"
 
 #include <boost/asio.hpp>
@@ -83,6 +84,9 @@ class ConferenceServer {
   void register_conn(std::shared_ptr<AsyncSsl> conn);
   void unregister_conn(const std::shared_ptr<AsyncSsl>& conn);
   std::shared_ptr<media::PcmMixer> get_mixer(const std::string& room);
+  // Room view (video), created on first use; dropped with its last viewer.
+  std::shared_ptr<media::RoomCompositor> get_compositor(const std::string& room);
+  void release_compositor_if_unused(const std::string& room);
 
   ServerSettings settings_;
   std::string db_path_;
@@ -106,6 +110,7 @@ class ConferenceServer {
   // Per-room mix-minus mixers, keyed by room name.
   std::mutex mixers_mutex_;
   std::map<std::string, std::shared_ptr<media::PcmMixer>> mixers_;
+  std::map<std::string, std::shared_ptr<media::RoomCompositor>> compositors_;
 };
 
 }  // namespace conf

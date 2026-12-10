@@ -632,3 +632,66 @@ libstrophe (C, OpenSSL, no Qt change) in the client.
 - Config is generated (`scripts/gen_prosody_config.sh`), standalone for tests
   or as a conf.d include for the packaged Prosody (`--system`).
 
+
+## Video: fixed channels, server-side room view — 2026-12-09
+
+Screen sharing first, cameras next; both are just video sources on the same
+infrastructure. Codec VP8 (already used, plugins-good everywhere, no patent
+or GPL-x264 questions); H.264 only as an *input* (RTP cameras), decoded in
+the client.
+
+- **Fixed m-line layout per peer connection**, negotiated once per room join:
+  0 audio, 1 room view (server -> client), 2 screen (client -> server),
+  3 camera (later). Video payload type = 96 + m-line. Sources switch with an
+  `input-selector` (black placeholder <-> real source): no renegotiation, no
+  audio interruption.
+- webrtcbin gotchas (GStreamer 1.26):
+  - an answerer that requests `sink_N` *before* the offer gets a new
+    transceiver, which the answer maps to the first free video m-line — attach
+    answerer senders after the offer is applied (`attach_video_sender`);
+  - webrtcbin refuses a send pad for a transceiver the offer created as
+    recvonly — set it to sendonly first;
+  - an incoming pad nobody consumes must still be terminated (fakesink):
+    NOT_LINKED in the bundled transport can stop the audio too.
+- **Room view composited on the server** (`media/RoomCompositor`, one per
+  room, like `PcmMixer`): black background + the presenter's screen (fitted,
+  aspect kept) -> 1280x720 @ 10 fps -> VP8 encoded **once** -> every viewer's
+  send appsrc. New viewers get the last keyframe at once (picture + caps
+  before the offer) and a forced keyframe; keyframe every 2 s otherwise.
+  Frames are re-stamped by the receiving appsrc (`do-timestamp`), as for
+  audio. A room's compositor is dropped with its last viewer.
+- Only the holder of the presenter lease (`screen.request`/`grant`/`release`)
+  is shown; the lease is cleared on release, leave or disconnect.
+- Tests: `video_channels` (m-line layout + source switching),
+  `room_compositor` (layout, presenter, keyframe for late viewers),
+  `screen_share` (two clients through the real server).
+
+## Cameras — 2026-12-10
+
+- **Sources** (`WebRtcPeer::set_video_source`, also for the screen):
+  `v4l2:/dev/videoN` (v4l2src ! decodebin: MJPEG/YUYV/H.264 cameras),
+  `rtp:PORT[:h264|vp8|jpeg]` (udpsrc with fixed caps ! rtpjitterbuffer
+  200 ms ! depay [! h264parse] ! decodebin), `test[:PATTERN]`. decodebin's
+  pad is linked to the normalizer on pad-added.
+- **H.264 decoding needs gst-libav (`avdec_h264`)**: `openh264dec` decodes
+  only the baseline profile, IP cameras and x264 send main/high. On the dev
+  machine the libav plugin had been blacklisted in the GStreamer registry
+  cache although it loads fine; deleting
+  `~/.cache/gstreamer-1.0/registry.*.bin` fixed it.
+- **Camera = m-line 3**, 640x360 @ 20 fps from the client.
+- **Room view layout** (`RoomCompositor`): one compositor input per
+  participant (appsrc ! scale to 640x360 ! textoverlay name ! compositor pad,
+  added/removed dynamically). Only cameras that are *on* are shown:
+  grid 1 / 2x1 / 2x2 / 3x2 / 3x3 ... (16:9 per cell, last row centered);
+  while someone presents, the screen is on top (1024x576) and cameras in a
+  strip below (up to 256x144). Layout = compositor pad xpos/ypos/width/height
+  /alpha, so no renegotiation and no pipeline rebuild.
+- **`media.state {"camera": bool}`** switches a participant's camera into or
+  out of the view; the server keeps it across joins (like `muted`). Fields of
+  `media.state` are now independent: a message without `muted` no longer
+  unmutes.
+- Tests: `room_compositor` (grid, strip, on/off, removal), `camera` (two
+  clients through the server), `video_channels` (RTP VP8 + H.264 inputs).
+- Open: twice (out of ~40 runs) a test run hung (once the full suite, once
+  `test_camera` under `stdbuf`); not reproduced in later runs. Media tests
+  have ctest timeouts.

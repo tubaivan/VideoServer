@@ -29,6 +29,8 @@
 
 #include <gst/video/video.h>
 
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -94,6 +96,7 @@ int main() {
 
   FrameStats room_view;  // at the client, m-line 1
   FrameStats screen;     // at the server, m-line 2
+  FrameStats camera;     // at the server, m-line 3
   std::atomic<int> offers{0}, answers{0};
 
   // Server, in m-line order: audio, room view (sent), screen (received).
@@ -101,11 +104,13 @@ int main() {
   server->add_video_sender(WebRtcPeer::kMlineRoomView, 320, 240, 10);
   server->set_video_source(WebRtcPeer::kMlineRoomView, "test");
   server->add_video_receive_channel(WebRtcPeer::kMlineScreen, screen.fn());
+  server->add_video_receive_channel(WebRtcPeer::kMlineCamera, camera.fn());
 
   // Client: audio, receive the room view, send the screen (placeholder).
   client->add_audio_source("silence");
   client->set_video_receiver(WebRtcPeer::kMlineRoomView, room_view.fn());
   client->attach_video_sender(WebRtcPeer::kMlineScreen, 320, 240, 10);
+  client->attach_video_sender(WebRtcPeer::kMlineCamera, 320, 180, 20);
 
   const bool debug = std::getenv("VC_DEBUG") != nullptr;
   server->set_on_sdp([&](const std::string& t, const std::string& s) {
@@ -149,6 +154,64 @@ int main() {
   // 4. Switching again still works (source branch removed and re-added).
   client->set_video_source(WebRtcPeer::kMlineScreen, "test");
   CHECK(wait_for([&] { return screen.luma.load() > 40; }));
+
+  // 5. Camera m-line: placeholder, then RTP input (an external sender of a
+  //    white picture), VP8 and H.264 — the server's camera channel sees it.
+  //    (4:3 into 16:9 adds black side bars: mean luma ~180, not 235.)
+  CHECK(wait_for([&] { return camera.frames > 5; }));
+  CHECK_EQ(camera.width.load(), 320);
+  CHECK_EQ(camera.height.load(), 180);
+  CHECK(camera.luma.load() < 25);
+  const int port = 30000 + (::getpid() % 10000) * 2;
+  auto rtp_sender = [&](const std::string& enc_pay) {
+    const std::string d =
+        "videotestsrc is-live=true pattern=white ! "
+        "video/x-raw,width=320,height=240,framerate=20/1 ! " + enc_pay +
+        " ! udpsink host=127.0.0.1 port=" + std::to_string(port);
+    GstElement* p = gst_parse_launch(d.c_str(), nullptr);
+    if (p) gst_element_set_state(p, GST_STATE_PLAYING);
+    return p;
+  };
+  auto stop = [](GstElement* p) {
+    if (!p) return;
+    gst_element_set_state(p, GST_STATE_NULL);
+    gst_object_unref(p);
+  };
+  {
+    GstElement* tx = rtp_sender("vp8enc deadline=1 ! rtpvp8pay pt=96");
+    CHECK(tx != nullptr);
+    client->set_video_source(WebRtcPeer::kMlineCamera,
+                             "rtp:" + std::to_string(port) + ":vp8");
+    CHECK(wait_for([&] { return camera.luma.load() > 150; }));
+    std::printf("camera (rtp vp8): luma %.1f\n", camera.luma.load());
+    client->set_video_source(WebRtcPeer::kMlineCamera, "");
+    CHECK(wait_for([&] { return camera.luma.load() < 25; }));
+    stop(tx);
+  }
+  if (GstElementFactory* f = gst_element_factory_find("x264enc")) {
+    gst_object_unref(f);
+    GstElement* tx = rtp_sender(
+        "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=20 ! "
+        "rtph264pay pt=96 config-interval=1");
+    CHECK(tx != nullptr);
+    client->set_video_source(WebRtcPeer::kMlineCamera,
+                             "rtp:" + std::to_string(port) + ":h264");
+    CHECK(wait_for([&] { return camera.luma.load() > 150; }));
+    std::printf("camera (rtp h264): luma %.1f\n", camera.luma.load());
+    client->set_video_source(WebRtcPeer::kMlineCamera, "");
+    stop(tx);
+  } else {
+    std::printf("x264enc not available: H.264 RTP input not tested\n");
+  }
+
+  // Source strings.
+  CHECK(WebRtcPeer::is_valid_video_source("v4l2:/dev/video0"));
+  CHECK(WebRtcPeer::is_valid_video_source("rtp:5004"));
+  CHECK(WebRtcPeer::is_valid_video_source("rtp:5004:jpeg"));
+  CHECK(!WebRtcPeer::is_valid_video_source("rtp:0"));
+  CHECK(!WebRtcPeer::is_valid_video_source("rtp:5004:mpeg2"));
+  CHECK(!WebRtcPeer::is_valid_video_source("v4l2:"));
+  CHECK(!WebRtcPeer::is_valid_video_source("webcam"));
 
   CHECK_EQ(offers.load(), 1);   // negotiated exactly once
   CHECK_EQ(answers.load(), 1);

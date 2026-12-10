@@ -31,6 +31,7 @@ add_library(conference-common STATIC
   media/gst_runtime.cpp
   media/webrtc_peer.cpp
   media/pcm_mixer.cpp
+  media/room_compositor.cpp
   media/dtls_policy.cpp
 )
 

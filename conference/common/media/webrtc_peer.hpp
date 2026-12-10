@@ -141,14 +141,26 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   // recvonly) when the offer is applied, before the answer is created.
   void attach_video_sender(int mline, int width, int height, int fps);
 
-  // Select the source of the sender on `mline`: "" = placeholder (black),
-  // "screen" = X11 screen capture (ximagesrc), "test" = moving test pattern.
-  // Takes effect immediately; no renegotiation.
+  // Select the source of the sender on `mline`. Takes effect immediately; no
+  // renegotiation. Sources:
+  //   ""                 placeholder (black)
+  //   "screen"           X11 screen (ximagesrc)
+  //   "v4l2:/dev/videoN" built-in / USB camera (any format decodebin knows)
+  //   "rtp:PORT[:CODEC]" RTP over UDP on PORT, CODEC h264 (default) | vp8 |
+  //                      jpeg (e.g. an IP camera, or ffmpeg/OBS sending to us)
+  //   "test[:PATTERN]"   videotestsrc (smpte by default; tests)
   void set_video_source(int mline, const std::string& source);
+  static bool is_valid_video_source(const std::string& source);
 
   // Offerer: add a receive-only VP8 m-line (the next one); `fn` gets every
   // decoded frame (I420).
   void add_video_receive_channel(int mline, VideoBufferFn fn);
+
+  // Offerer: send already-encoded VP8 on m-line `mline` (the server's room
+  // view, encoded once per room by RoomCompositor). Returns the appsrc: push
+  // VP8 frames (caps video/x-vp8 WxH@fps) without timestamps.
+  GstElement* add_encoded_video_sender(int mline, int width, int height,
+                                       int fps);
 
   // Answerer: decode what the remote sends on its m-line `mline` (I420).
   void set_video_receiver(int mline, VideoBufferFn fn);

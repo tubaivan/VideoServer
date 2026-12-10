@@ -24,6 +24,7 @@
 
 #include <QApplication>
 #include <QMessageBox>
+#include <QTimer>
 
 #include <csignal>
 #include <cstdio>
@@ -87,12 +88,23 @@ int main(int argc, char** argv) {
 
   conf_gui::ClientController controller(cfg);
   conf_gui::MainWindow window(controller);
-  window.resize(980, 600);
+  window.resize(1400, 760);
   window.show();
 
   // Enumerate audio devices for the mic/speaker selectors (populates the UI via
   // a queued signal). Connection starts when the user clicks Connect.
   controller.enumerateDevices();
+
+  // CONF_GUI_SCREENSHOT=FILE (testing): save the window after
+  // CONF_GUI_SCREENSHOT_MS (default 10000) ms, then quit.
+  if (const char* shot = std::getenv("CONF_GUI_SCREENSHOT")) {
+    const char* ms = std::getenv("CONF_GUI_SCREENSHOT_MS");
+    const QString path = QString::fromLocal8Bit(shot);
+    QTimer::singleShot(ms ? std::atoi(ms) : 10000, &window, [&window, path] {
+      window.grab().save(path);
+      QApplication::quit();
+    });
+  }
 
   return app.exec();
 }

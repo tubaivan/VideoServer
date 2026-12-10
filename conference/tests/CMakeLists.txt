@@ -66,6 +66,9 @@ target_compile_definitions(test_chat PRIVATE
 add_executable(test_video_channels test_video_channels.cpp)
 target_link_libraries(test_video_channels PRIVATE conference-common)
 
+add_executable(test_room_compositor test_room_compositor.cpp)
+target_link_libraries(test_room_compositor PRIVATE conference-common)
+
 add_executable(test_echo_mixer test_echo_mixer.cpp)
 target_link_libraries(test_echo_mixer PRIVATE conference-common)
 
@@ -102,6 +105,20 @@ target_link_libraries(test_room_mixminus PRIVATE
   conference-server-lib
   conference-client-lib)
 target_compile_definitions(test_room_mixminus PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_camera test_camera.cpp)
+target_link_libraries(test_camera PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_camera PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
+add_executable(test_screen_share test_screen_share.cpp)
+target_link_libraries(test_screen_share PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_screen_share PRIVATE
   CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
 
 add_executable(test_room_mute test_room_mute.cpp)
@@ -153,6 +170,11 @@ add_test(NAME dtls_policy COMMAND test_dtls_policy)
 add_test(NAME mixminus COMMAND test_mixminus)
 add_test(NAME echo_mixer COMMAND test_echo_mixer)
 add_test(NAME video_channels COMMAND test_video_channels)
+add_test(NAME room_compositor COMMAND test_room_compositor)
+add_test(NAME screen_share COMMAND test_screen_share)
+add_test(NAME camera COMMAND test_camera)
+set_tests_properties(camera PROPERTIES TIMEOUT 120)
+set_tests_properties(screen_share PROPERTIES TIMEOUT 120)
 # Needs a prosody binary; exits 77 (skipped) without one.
 add_test(NAME chat COMMAND test_chat)
 set_tests_properties(chat PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)

@@ -27,7 +27,9 @@
 #include "config.hpp"
 #include "message.hpp"
 
+#include <QImage>
 #include <QMainWindow>
+#include <QWidget>
 #include <QMap>
 #include <QObject>
 #include <QString>
@@ -91,6 +93,10 @@ class ClientController : public QObject {
   void sendPrivate(const QString& nick, const QString& text);
   // Apply the current name as the chat nick (call when editing is finished).
   void applyChatNick();
+  // Screen sharing: ask for the presenter lease; on screen.grant the screen
+  // (X11) is captured and shown to the room. stop releases it.
+  void startScreenShare();
+  void stopScreenShare();
   void setSpeakerVolume(int percent);
 
  signals:
@@ -115,6 +121,14 @@ class ClientController : public QObject {
   void chatMessage(const QVariantMap& message);
   void chatError(const QString& error);
 
+  // Video: a decoded room-view frame (GStreamer thread -> queued).
+  void roomViewFrame(const QImage& frame);
+  // Our own screen sharing started / stopped.
+  void screenShareState(bool sharing);
+  // Who presents in the room ("" = nobody).
+  void presenterChanged(const QString& name);
+  void screenShareError(const QString& error);
+
  private:
   void run();  // worker thread: connect, hello, media, then the receive loop
   void handle(const conf::Message& msg);
@@ -127,6 +141,22 @@ class ClientController : public QObject {
   std::string name_;
   std::atomic<int> last_muted_{-1};  // last sent mute state (-1 = none yet)
   conf::ChatClient chat_;
+  std::atomic<bool> sharing_{false};       // we hold the lease, screen on
+  std::atomic<bool> share_pending_{false}; // screen.request sent
+};
+
+// Shows the latest video frame, scaled to fit with the aspect ratio kept.
+class VideoWidget : public QWidget {
+ public:
+  explicit VideoWidget(QWidget* parent = nullptr);
+  void setFrame(const QImage& frame);
+  void clear();
+
+ protected:
+  void paintEvent(QPaintEvent*) override;
+
+ private:
+  QImage frame_;
 };
 
 // The main window: connection status, room selector, participant list, mute.
@@ -190,6 +220,13 @@ class MainWindow : public QMainWindow {
   QMap<QString, QTextBrowser*> private_views_;  // by nick
   QString chat_nick_;
   QString auto_join_;  // --join: room to enter when the list arrives
+
+  // Video panel.
+  QWidget* buildVideoPanel(QWidget* parent);
+  VideoWidget* video_ = nullptr;
+  QPushButton* share_button_ = nullptr;
+  QLabel* presenter_label_ = nullptr;
+  bool sharing_ = false;
   bool talking_ = false;
   QVariantList participants_;
 };

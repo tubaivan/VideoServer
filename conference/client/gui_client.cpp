@@ -19,6 +19,8 @@
 
 #include "client_settings.hpp"
 
+#include <gst/video/video.h>
+
 #include <QApplication>
 #include <QKeyEvent>
 #include <QCheckBox>
@@ -30,6 +32,8 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QDateTime>
+#include <QPainter>
+#include <QTimer>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTabBar>
@@ -42,6 +46,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <stdexcept>
 #include <string>
@@ -102,13 +107,86 @@ std::vector<DeviceInfo> enumerate_devices(bool sources) {
 
 namespace {
 void clog(const std::string& msg);  // timestamped log on stderr (below)
+
+// Decoded I420 sample -> RGB32 QImage (BT.601 limited range).
+QImage i420_to_image(GstSample* s) {
+  GstVideoInfo info;
+  GstCaps* caps = gst_sample_get_caps(s);
+  if (!caps || !gst_video_info_from_caps(&info, caps)) return {};
+  GstVideoFrame f;
+  if (!gst_video_frame_map(&f, &info, gst_sample_get_buffer(s), GST_MAP_READ))
+    return {};
+  const int w = GST_VIDEO_FRAME_WIDTH(&f), h = GST_VIDEO_FRAME_HEIGHT(&f);
+  const auto* Y = static_cast<const guint8*>(GST_VIDEO_FRAME_PLANE_DATA(&f, 0));
+  const auto* U = static_cast<const guint8*>(GST_VIDEO_FRAME_PLANE_DATA(&f, 1));
+  const auto* V = static_cast<const guint8*>(GST_VIDEO_FRAME_PLANE_DATA(&f, 2));
+  const int ys = GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
+  const int us = GST_VIDEO_FRAME_PLANE_STRIDE(&f, 1);
+  const int vs = GST_VIDEO_FRAME_PLANE_STRIDE(&f, 2);
+  QImage img(w, h, QImage::Format_RGB32);
+  auto clamp = [](int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); };
+  for (int y = 0; y < h; ++y) {
+    auto* line = reinterpret_cast<QRgb*>(img.scanLine(y));
+    const guint8* yr = Y + y * ys;
+    const guint8* ur = U + (y / 2) * us;
+    const guint8* vr = V + (y / 2) * vs;
+    for (int x = 0; x < w; ++x) {
+      const int c = 298 * (yr[x] - 16);
+      const int d = ur[x / 2] - 128;
+      const int e = vr[x / 2] - 128;
+      line[x] = qRgb(clamp((c + 409 * e + 128) >> 8),
+                     clamp((c - 100 * d - 208 * e + 128) >> 8),
+                     clamp((c + 516 * d + 128) >> 8));
+    }
+  }
+  gst_video_frame_unmap(&f);
+  return img;
+}
 }  // namespace
+
+// --- VideoWidget ---------------------------------------------------------------
+
+VideoWidget::VideoWidget(QWidget* parent) : QWidget(parent) {
+  setMinimumSize(320, 180);
+  setAttribute(Qt::WA_OpaquePaintEvent);
+}
+
+void VideoWidget::setFrame(const QImage& frame) {
+  frame_ = frame;
+  update();
+}
+
+void VideoWidget::clear() {
+  frame_ = QImage();
+  update();
+}
+
+void VideoWidget::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  p.fillRect(rect(), Qt::black);
+  if (frame_.isNull()) {
+    p.setPen(Qt::gray);
+    p.drawText(rect(), Qt::AlignCenter, "No video (join a room)");
+    return;
+  }
+  QSize s = frame_.size().scaled(size(), Qt::KeepAspectRatio);
+  QRect r(QPoint((width() - s.width()) / 2, (height() - s.height()) / 2), s);
+  p.setRenderHint(QPainter::SmoothPixmapTransform);
+  p.drawImage(r, frame_);
+}
 
 ClientController::ClientController(conf::ClientConfig cfg, QObject* parent)
     : QObject(parent),
       cfg_(std::move(cfg)),
       client_(std::make_unique<conf::ConferenceClient>(cfg_)),
       name_(cfg_.client_name) {
+  // Video: the room view (decoded I420 -> QImage, queued to the UI thread)
+  // and a screen stream we can switch on when we get the presenter lease.
+  client_->set_room_view_callback([this](GstSample* s) {
+    QImage img = i420_to_image(s);
+    if (!img.isNull()) emit roomViewFrame(img);
+  });
+  client_->enable_screen_send();
   client_->set_mic_volume(cfg_.mic_volume / 100.0);
   client_->set_speaker_volume(cfg_.speaker_volume / 100.0);
 }
@@ -138,6 +216,11 @@ void ClientController::joinRoom(const QString& room) {
 }
 
 void ClientController::leaveRoom() {
+  if (sharing_.exchange(false)) {  // the server drops the lease on leave
+    client_->set_screen_source("");
+    emit screenShareState(false);
+  }
+  share_pending_.store(false);
   Message m;
   m.type = MessageType::RoomLeave;
   client_->send(m);
@@ -153,6 +236,23 @@ void ClientController::sendPrivate(const QString& nick, const QString& text) {
 }
 
 void ClientController::applyChatNick() { chat_.set_nick(name_); }
+
+void ClientController::startScreenShare() {
+  if (sharing_.load() || share_pending_.exchange(true)) return;
+  Message m;
+  m.type = MessageType::ScreenRequest;  // current room (server side)
+  client_->send(m);
+}
+
+void ClientController::stopScreenShare() {
+  share_pending_.store(false);
+  if (!sharing_.exchange(false)) return;
+  client_->set_screen_source("");
+  Message m;
+  m.type = MessageType::ScreenRelease;
+  client_->send(m);
+  emit screenShareState(false);
+}
 
 void ClientController::startChat(const Message& welcome) {
   if (!welcome.payload.contains("chat") ||
@@ -352,6 +452,11 @@ void ClientController::run() {
        std::to_string(secs_since(connected_at)) + " s, last message from "
        "server " + std::to_string(secs_since(last_rx)) + " s ago");
   chat_.stop();  // restarted by the next welcome
+  if (sharing_.exchange(false)) {
+    client_->set_screen_source("");
+    emit screenShareState(false);
+  }
+  share_pending_.store(false);
   running_.store(false);  // allow a later reconnect
   emit disconnected(QString::fromStdString(reason));
 }
@@ -395,6 +500,14 @@ void ClientController::handle(const Message& msg) {
         }
       }
       emit participantSnapshot(room, list);
+      {
+        QString presenter;
+        if (msg.payload.contains("presenter") &&
+            msg.payload["presenter"].is_object())
+          presenter = QString::fromStdString(
+              msg.payload["presenter"].value("name", std::string("someone")));
+        emit presenterChanged(presenter);
+      }
       break;
     }
     case MessageType::ParticipantUpdate: {
@@ -420,9 +533,30 @@ void ClientController::handle(const Message& msg) {
       if (msg.payload.contains("speaking") && msg.payload["speaking"].is_boolean()) {
         pm["speaking"] = msg.payload["speaking"].get<bool>();
       }
+      if ((event == "presenter" || event == "presenter_leave") &&
+          msg.payload.contains("presenter") &&
+          msg.payload["presenter"].is_object()) {
+        emit presenterChanged(
+            event == "presenter"
+                ? QString::fromStdString(msg.payload["presenter"].value(
+                      "name", std::string("someone")))
+                : QString());
+      }
       emit participantUpdate(room, event, pm);
       break;
     }
+    case MessageType::ScreenGrant:
+      if (share_pending_.exchange(false)) {
+        // CONF_SCREEN_SOURCE=test: a test pattern instead of the real screen
+        // (tests / demos without exposing the desktop).
+        const char* src = std::getenv("CONF_SCREEN_SOURCE");
+        const std::string source = src && *src ? src : "screen";
+        clog("screen sharing: granted, capturing '" + source + "'");
+        client_->set_screen_source(source);
+        sharing_.store(true);
+        emit screenShareState(true);
+      }
+      break;
     case MessageType::MediaOffer:
     case MessageType::MediaAnswer:
     case MessageType::MediaIce:
@@ -430,6 +564,13 @@ void ClientController::handle(const Message& msg) {
       break;
     case MessageType::Error:
       clog("server error: " + msg.payload.dump());
+      if (share_pending_.exchange(false)) {
+        const std::string r = msg.payload.value("reason", std::string());
+        emit screenShareError(QString::fromStdString(
+            r == "presenter exists" ? "someone else is sharing"
+            : r == "not in room"    ? "join a room first"
+                                    : r));
+      }
       if (msg.payload.contains("reason") && msg.payload["reason"].is_string()) {
         emit errorReceived(QString::fromStdString(msg.payload["reason"].get<std::string>()));
       }
@@ -531,12 +672,15 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   if (controller_.autoConnect())
     QMetaObject::invokeMethod(this, "onConnect", Qt::QueuedConnection);
 
-  // Conference controls on the left, chat on the right.
+  // Conference controls on the left, video in the middle, chat on the right.
   auto* split = new QSplitter(Qt::Horizontal, this);
   split->addWidget(central);
+  split->addWidget(buildVideoPanel(split));
   split->addWidget(buildChatPanel(split));
   split->setStretchFactor(0, 0);
-  split->setStretchFactor(1, 1);
+  split->setStretchFactor(1, 3);
+  split->setStretchFactor(2, 1);
+  split->setSizes({330, 760, 310});  // most of the width for the video
   setCentralWidget(split);
   setWindowTitle("Conference");
 
@@ -600,6 +744,8 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
           [this](const QString& reason) {
             status_label_->setText("Disconnected: " + reason);
             connect_button_->setEnabled(true);  // allow reconnect
+            video_->clear();
+            presenter_label_->setText("Nobody is sharing");
           });
   connect(&controller_, &ClientController::roomsReceived, this,
           [this](const QStringList& rooms) {
@@ -675,6 +821,8 @@ void MainWindow::onJoin() {
 
 void MainWindow::onLeave() {
   controller_.leaveRoom();
+  video_->clear();
+  presenter_label_->setText("Nobody is sharing");
   current_room_.clear();
   participants_.clear();
   participant_list_->clear();
@@ -733,6 +881,64 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event) {
     }
   }
   return QMainWindow::eventFilter(obj, event);
+}
+
+// --- video panel --------------------------------------------------------------
+
+QWidget* MainWindow::buildVideoPanel(QWidget* parent) {
+  auto* panel = new QWidget(parent);
+  auto* v = new QVBoxLayout(panel);
+  auto* row = new QHBoxLayout();
+  presenter_label_ = new QLabel("Nobody is sharing", panel);
+  share_button_ = new QPushButton("Share screen", panel);
+  share_button_->setToolTip(
+      "Show your screen to the room (one person at a time)");
+  row->addWidget(presenter_label_, 1);
+  row->addWidget(share_button_);
+  v->addLayout(row);
+  video_ = new VideoWidget(panel);
+  v->addWidget(video_, 1);
+
+  connect(share_button_, &QPushButton::clicked, this, [this] {
+    if (sharing_) {
+      controller_.stopScreenShare();
+    } else {
+      share_button_->setEnabled(false);  // until granted / refused
+      controller_.startScreenShare();
+    }
+  });
+  // CONF_GUI_AUTOSHARE=1 (testing): start sharing once in a room.
+  if (std::getenv("CONF_GUI_AUTOSHARE")) {
+    connect(&controller_, &ClientController::participantSnapshot, this,
+            [this](const QString&, const QVariantList&) {
+              if (!sharing_)
+                QTimer::singleShot(1500, this, [this] {
+                  if (!sharing_) controller_.startScreenShare();
+                });
+            });
+  }
+  connect(&controller_, &ClientController::roomViewFrame, this,
+          [this](const QImage& f) { video_->setFrame(f); });
+  connect(&controller_, &ClientController::screenShareState, this,
+          [this](bool on) {
+            sharing_ = on;
+            share_button_->setEnabled(true);
+            share_button_->setText(on ? "Stop sharing" : "Share screen");
+            if (on) presenter_label_->setText("You are sharing your screen");
+          });
+  connect(&controller_, &ClientController::presenterChanged, this,
+          [this](const QString& name) {
+            if (sharing_) return;  // our own label stays
+            presenter_label_->setText(name.isEmpty()
+                                          ? "Nobody is sharing"
+                                          : name + " is sharing the screen");
+          });
+  connect(&controller_, &ClientController::screenShareError, this,
+          [this](const QString& e) {
+            share_button_->setEnabled(true);
+            presenter_label_->setText("Cannot share: " + e);
+          });
+  return panel;
 }
 
 // --- chat panel ---------------------------------------------------------------

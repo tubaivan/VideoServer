@@ -40,6 +40,14 @@ namespace conf {
 
 class ConferenceClient {
  public:
+  // Screen stream sent to the server (scaled, aspect kept).
+  static constexpr int kScreenWidth = 1280;
+  static constexpr int kScreenHeight = 720;
+  static constexpr int kScreenFps = 10;
+  static constexpr int kCameraWidth = 640;
+  static constexpr int kCameraHeight = 360;
+  static constexpr int kCameraFps = 20;
+
   explicit ConferenceClient(ClientConfig cfg);
   ~ConferenceClient();
 
@@ -91,6 +99,25 @@ class ConferenceClient {
   void set_mic_volume(double gain);
   void set_speaker_volume(double gain);
 
+  // Video (applies to the current media peer and every one created on a
+  // later join). The room view arrives on m-line 1: `fn` gets decoded I420
+  // frames (on a GStreamer thread). Call before joining.
+  void set_room_view_callback(media::WebRtcPeer::VideoBufferFn fn);
+  // Offer a screen stream on m-line 2 (black until a source is set). Call
+  // before joining.
+  void enable_screen_send();
+  // Screen source: "" = none (black), "screen" = X11 screen, "test" = test
+  // pattern. Only shown to others while holding the presenter lease
+  // (screen.request -> screen.grant). Thread-safe, no renegotiation.
+  void set_screen_source(const std::string& source);
+
+  // Camera on m-line 3 (640x360 @ 20 fps). enable before joining; the source
+  // ("" = off/black, "v4l2:/dev/video0", "rtp:5004:h264", "test", ...) can be
+  // switched any time. Tell the server whether to show it with media.state
+  // {"camera": true/false}.
+  void enable_camera_send();
+  void set_camera_source(const std::string& source);
+
   // Add a synthetic audio source to the media peer (for bidirectional audio).
   // Must be called after start_media() and before the offer is answered.
   // `wave` selects the audiotestsrc waveform ("sine", "silence", ...).
@@ -137,6 +164,11 @@ class ConferenceClient {
   media::WebRtcPeer::AudioBufferFn audio_fn_;  // synthetic-audio receive callback
   std::string audio_wave_;                     // synthetic-audio waveform
   bool real_audio_ = false;                    // start_real_audio() was used
+  media::WebRtcPeer::VideoBufferFn room_view_fn_;
+  bool screen_send_ = false;
+  std::string screen_source_;                  // guarded by peer_mutex_
+  bool camera_send_ = false;
+  std::string camera_source_;                  // guarded by peer_mutex_
 };
 
 }  // namespace conf

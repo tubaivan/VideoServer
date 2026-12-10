@@ -249,6 +249,25 @@ std::shared_ptr<media::PcmMixer> ConferenceServer::get_mixer(
   return m;
 }
 
+std::shared_ptr<media::RoomCompositor> ConferenceServer::get_compositor(
+    const std::string& room) {
+  std::lock_guard<std::mutex> lk(mixers_mutex_);
+  auto& c = compositors_[room];
+  if (!c) c = std::make_shared<media::RoomCompositor>();
+  return c;
+}
+
+void ConferenceServer::release_compositor_if_unused(const std::string& room) {
+  std::shared_ptr<media::RoomCompositor> drop;
+  {
+    std::lock_guard<std::mutex> lk(mixers_mutex_);
+    auto it = compositors_.find(room);
+    if (it == compositors_.end() || it->second->viewer_count() > 0) return;
+    drop = std::move(it->second);  // destroyed outside the lock
+    compositors_.erase(it);
+  }
+}
+
 boost::asio::awaitable<void> ConferenceServer::accept_loop() {
   while (running_.load()) {
     boost::asio::ip::tcp::socket socket(pool_.io());
@@ -366,12 +385,19 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   // disconnect. The peer's appsrc is owned by the pipeline, so it is always
   // removed from the mixer *before* the peer is destroyed.
   std::string current_room;
-  bool muted = false;  // last media.state from this client (kept across joins)
+  bool muted = false;       // last media.state from this client (kept
+  bool camera_on = false;   // across joins)
   auto destroy_media = [&]() {
     if (!peer) return;
     if (!current_room.empty()) {
       auto mixer = get_mixer(current_room);
       if (mixer) mixer->remove_participant(session_id);
+      auto comp = get_compositor(current_room);
+      comp->remove_viewer(session_id);
+      comp->remove_camera(session_id);
+      if (comp->presenter() == session_id) comp->set_presenter("");
+      comp.reset();
+      release_compositor_if_unused(current_room);
     }
     peer.reset();
     current_room.clear();
@@ -403,6 +429,23 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     mixer->add_participant(session_id, appsrc);
     // A client muted before joining (e.g. push-to-talk mode) must stay muted.
     mixer->set_muted(session_id, muted);
+    // Video: m-line 1 = the room view (encoded once per room), m-line 2 = this
+    // client's screen (shown when it holds the presenter lease).
+    auto comp = get_compositor(room);
+    GstElement* view_src = peer->add_encoded_video_sender(
+        media::WebRtcPeer::kMlineRoomView, media::RoomCompositor::kWidth,
+        media::RoomCompositor::kHeight, media::RoomCompositor::kFps);
+    comp->add_viewer(session_id, view_src);
+    peer->add_video_receive_channel(
+        media::WebRtcPeer::kMlineScreen,
+        [comp, session_id](GstSample* s) { comp->on_screen_frame(session_id, s); });
+    // m-line 3: this client's camera, shown in the room grid while on.
+    comp->add_camera(session_id, client_name);
+    comp->set_camera_on(session_id, camera_on);
+    peer->add_video_receive_channel(
+        media::WebRtcPeer::kMlineCamera,
+        [comp, session_id](GstSample* s) { comp->on_camera_frame(session_id, s); });
+    if (room_manager_.presenter(room) == session_id) comp->set_presenter(session_id);
     peer->enable_audio_receive([mixer, session_id, this](GstSample* s) {
       int n = received_buffers_.fetch_add(1, std::memory_order_relaxed) + 1;
       double rms = sample_rms(s);
@@ -468,6 +511,8 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
           client_name = msg.payload["name"].get<std::string>();
         }
         room_manager_.set_name(session_id, client_name);
+        if (peer && !current_room.empty())  // name under the camera
+          get_compositor(current_room)->set_name(session_id, client_name);
         log("hello: " + client_name + " (" + peer_ip + ", client " +
             std::to_string(*client_id) + ")");
         Message w;
@@ -505,15 +550,22 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
       case MessageType::MediaState: {
         // Mute/unmute: excluded from others' mix (mixer), reflected in
         // participant snapshots/updates (room manager).
-        muted = false;
+        // Fields are independent: a message may carry only one of them.
         if (msg.payload.contains("muted") && msg.payload["muted"].is_boolean()) {
           muted = msg.payload["muted"].get<bool>();
+          log("media.state: " + client_name + " muted=" + (muted ? "1" : "0"));
+          room_manager_.set_muted(session_id, muted);
+          if (!current_room.empty()) {
+            auto mixer = get_mixer(current_room);
+            if (mixer) mixer->set_muted(session_id, muted);
+          }
         }
-        log("media.state: " + client_name + " muted=" + (muted ? "1" : "0"));
-        room_manager_.set_muted(session_id, muted);
-        if (!current_room.empty()) {
-          auto mixer = get_mixer(current_room);
-          if (mixer) mixer->set_muted(session_id, muted);
+        if (msg.payload.contains("camera") && msg.payload["camera"].is_boolean()) {
+          camera_on = msg.payload["camera"].get<bool>();
+          log("media.state: " + client_name + " camera=" +
+              (camera_on ? "on" : "off"));
+          if (peer && !current_room.empty())
+            get_compositor(current_room)->set_camera_on(session_id, camera_on);
         }
         break;
       }
@@ -525,6 +577,8 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
         std::string err;
         if (room_manager_.request_presenter(session_id, room_name, err)) {
           log("screen.request granted: " + client_name + " in " + room_name);
+          if (peer && room_name == current_room)
+            get_compositor(room_name)->set_presenter(session_id);
           Message g;
           g.type = MessageType::ScreenGrant;
           g.session_id = session_id;
@@ -545,6 +599,10 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
       case MessageType::ScreenRelease: {
         log("screen.release: " + client_name);
         room_manager_.release_presenter(session_id);
+        if (!current_room.empty()) {
+          auto comp = get_compositor(current_room);
+          if (comp->presenter() == session_id) comp->set_presenter("");
+        }
         break;
       }
       case MessageType::RoomList: {
