@@ -163,8 +163,9 @@ bool load_client_config_file(const std::string& path, bool must_exist,
       cfg.mic_volume = static_cast<int>(v);
     } else if (key == "camera") {
       if (!media::WebRtcPeer::is_valid_video_source(value))
-        return fail("invalid camera (v4l2:/dev/videoN, rtp:PORT[:h264|vp8|"
-                    "jpeg], or empty): " + value);
+        return fail("invalid camera (v4l2:/dev/videoN, mf:<device path> on "
+                    "Windows, rtp:PORT[:h264|vp8|jpeg], test, or empty): " +
+                    value);
       cfg.camera = value;
     } else if (key == "speaker_volume") {
       std::uint64_t v = 0;

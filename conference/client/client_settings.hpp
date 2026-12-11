@@ -35,7 +35,8 @@
 //   audio_sink   = echo-cancel-sink
 //   mic_volume   = 80                # percent, 0-200 (GUI slider start)
 //   speaker_volume = 100             # percent, 0-200 (GUI slider start)
-//   camera       = v4l2:/dev/video0  # or rtp:5004:h264; GUI preselection
+//   camera       = v4l2:/dev/video0  # or mf:<path> (Windows), rtp:5004:h264;
+//                                    # GUI preselection
 //
 // Unknown keys and malformed values are errors (fail closed: a typo must not
 // silently fall back to a default). The server SPKI pin is deliberately NOT

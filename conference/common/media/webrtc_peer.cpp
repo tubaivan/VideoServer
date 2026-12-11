@@ -566,12 +566,50 @@ bool parse_rtp_source(const std::string& s, int& port, const RtpCodec*& codec) {
   return port >= 1 && port <= 65535 && codec;
 }
 
+// Platform elements. A device name given in the settings is the platform's
+// own identifier: a PulseAudio name on Linux, a WASAPI device id on Windows.
+const char* audio_capture_factory() {
+#ifdef _WIN32
+  return "wasapi2src";
+#else
+  return "pulsesrc";
+#endif
+}
+
+const char* audio_playback_factory() {
+#ifdef _WIN32
+  return "wasapi2sink";
+#else
+  return "pulsesink";
+#endif
+}
+
+// The whole primary screen, with the mouse pointer.
+GstElement* make_screen_source() {
+#ifdef _WIN32
+  GstElement* src = gst_element_factory_make("d3d11screencapturesrc", nullptr);
+  if (src) g_object_set(src, "show-cursor", TRUE, nullptr);
+#else
+  GstElement* src = gst_element_factory_make("ximagesrc", nullptr);
+  if (src)
+    g_object_set(src, "use-damage", FALSE, "show-pointer", TRUE, nullptr);
+#endif
+  return src;
+}
+
 }  // namespace
 
 bool WebRtcPeer::is_valid_video_source(const std::string& s) {
   if (s.empty() || s == "screen" || s == "test" || s.rfind("test:", 0) == 0)
     return true;
   if (s.rfind("v4l2:/dev/", 0) == 0 && s.size() > 10) return true;
+  // Media Foundation camera (Windows): its device path, e.g.
+  // \\?\usb#vid_046d&pid_0825#...#{e5323777-...}\global
+  if (s.rfind("mf:", 0) == 0 && s.size() > 3) {
+    for (unsigned char c : s)
+      if (c < 0x20) return false;
+    return true;
+  }
   int port = 0;
   const RtpCodec* codec = nullptr;
   return parse_rtp_source(s, port, codec);
@@ -595,9 +633,8 @@ void WebRtcPeer::apply_video_source(VideoSender& vs) {
   int port = 0;
   const RtpCodec* codec = nullptr;
   if (s == "screen") {
-    GstElement* src = make("ximagesrc");
-    if ((ok = src))
-      g_object_set(src, "use-damage", FALSE, "show-pointer", TRUE, nullptr);
+    GstElement* src = make_screen_source();
+    if ((ok = src)) capture.push_back(src);
   } else if (s == "test" || s.rfind("test:", 0) == 0) {
     GstElement* src = make("videotestsrc");
     if ((ok = src)) {
@@ -610,6 +647,12 @@ void WebRtcPeer::apply_video_source(VideoSender& vs) {
     GstElement* src = make("v4l2src");
     ok = src && make("decodebin");
     if (ok) g_object_set(src, "device", s.substr(5).c_str(), nullptr);
+    dynamic = true;
+  } else if (s.rfind("mf:", 0) == 0) {
+    // Windows camera (Media Foundation); decodebin as for V4L2 (MJPEG, ...).
+    GstElement* src = make("mfvideosrc");
+    ok = src && make("decodebin");
+    if (ok) g_object_set(src, "device-path", s.substr(3).c_str(), nullptr);
     dynamic = true;
   } else if (parse_rtp_source(s, port, codec)) {
     // Plain RTP over UDP (e.g. an IP camera or ffmpeg/OBS sending to us).
@@ -810,15 +853,16 @@ void WebRtcPeer::do_add_audio_source(const std::string& wave) {
 }
 
 void WebRtcPeer::do_add_mic_source(const std::string& device) {
-  // Prefer a specific PulseAudio source (e.g. the module-echo-cancel source);
-  // otherwise fall back to the system default (autoaudiosrc) and then pulsesrc.
+  // A specific device (PulseAudio source on Linux, WASAPI device id on
+  // Windows); otherwise the system default (autoaudiosrc), then the platform
+  // source with its default device.
   GstElement* src = nullptr;
   if (!device.empty()) {
-    src = gst_element_factory_make("pulsesrc", nullptr);
+    src = gst_element_factory_make(audio_capture_factory(), nullptr);
     if (src) g_object_set(src, "device", device.c_str(), nullptr);
   } else {
     src = gst_element_factory_make("autoaudiosrc", nullptr);
-    if (!src) src = gst_element_factory_make("pulsesrc", nullptr);
+    if (!src) src = gst_element_factory_make(audio_capture_factory(), nullptr);
   }
   if (!src) {
     g_printerr("webrtc_peer: no audio capture source available\n");
@@ -877,8 +921,7 @@ void WebRtcPeer::do_add_mic_source(const std::string& device) {
 void WebRtcPeer::do_add_video_source(const std::string& source) {
   GstElement* src = nullptr;
   if (source == "screen") {
-    src = gst_element_factory_make("ximagesrc", nullptr);
-    if (src) g_object_set(src, "use-damage", FALSE, nullptr);
+    src = make_screen_source();
   } else {
     src = gst_element_factory_make("videotestsrc", nullptr);
   }
@@ -1054,11 +1097,11 @@ void WebRtcPeer::do_on_audio_pad(GstPad* pad) {
   if (speaker_enabled_) {
     GstElement* sink = nullptr;
     if (!speaker_device_.empty()) {
-      sink = gst_element_factory_make("pulsesink", nullptr);
+      sink = gst_element_factory_make(audio_playback_factory(), nullptr);
       if (sink) g_object_set(sink, "device", speaker_device_.c_str(), nullptr);
     } else {
       sink = gst_element_factory_make("autoaudiosink", nullptr);
-      if (!sink) sink = gst_element_factory_make("pulsesink", nullptr);
+      if (!sink) sink = gst_element_factory_make(audio_playback_factory(), nullptr);
     }
     if (sink) {
       gst_bin_add(GST_BIN(pipeline_), sink);

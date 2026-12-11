@@ -795,3 +795,16 @@ the client.
   channel with OpenSSL 4. End to end: `conference-client.exe` under Wine
   connected to a Linux server (pin, client certificate, hello/welcome/ping).
   Audio/camera devices and the GUI are not covered by Wine runs.
+- **Devices on Windows (step 4):** microphone/speaker `wasapi2src` /
+  `wasapi2sink` with `device` = the WASAPI device id (`audio_source` /
+  `audio_sink` in client.conf hold that id there; Linux keeps PulseAudio
+  names); default device via autoaudiosrc/autoaudiosink as on Linux. Cameras
+  `mf:<device path>` (mfvideosrc ! decodebin); screen sharing
+  `d3d11screencapturesrc` (primary monitor, cursor shown, system-memory BGRA
+  into the same normalizer). The GUI lists WASAPI endpoints (wasapi2
+  provider, speaker loopbacks left out) and Media Foundation cameras with
+  GstDeviceMonitor. Element and property names were checked under Wine.
+- **Device enumeration runs off the GUI thread** (both platforms): device
+  providers can block (under Wine the Windows ones never return), which froze
+  the window at start. The lists arrive via a queued call; until then the
+  selectors are empty / "Camera: none".

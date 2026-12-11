@@ -64,7 +64,8 @@ class ClientController : public QObject {
   void start();
 
   // Enumerate audio capture/playback devices (GstDeviceMonitor) and emit
-  // devicesEnumerated. Call on the main thread before start().
+  // devicesEnumerated / camerasEnumerated (asynchronously, on the main thread).
+  // Call on the main thread before start().
   void enumerateDevices();
 
   // Current display name (defaults to the compiled-in CONF_CLIENT_NAME).
@@ -138,6 +139,9 @@ class ClientController : public QObject {
   void cameraState(bool on);
 
  private:
+  // Blocking device enumeration (runs on a worker thread).
+  static void collect_devices(QVariantList& sources, QVariantList& sinks,
+                              QVariantList& cameras);
   void run();  // worker thread: connect, hello, media, then the receive loop
   void handle(const conf::Message& msg);
   void startChat(const conf::Message& welcome);

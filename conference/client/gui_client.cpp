@@ -34,6 +34,7 @@
 #include <QMessageBox>
 #include <QDateTime>
 #include <QPainter>
+#include <QPointer>
 #include <QTimer>
 #include <QPushButton>
 #include <QSplitter>
@@ -46,6 +47,7 @@
 #include <QWidget>
 
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -62,17 +64,50 @@ using conf::MessageType;
 namespace {
 
 struct DeviceInfo {
-  std::string name;     // PulseAudio device name (for pulsesrc/pulsesink)
+  std::string name;     // device identifier: PulseAudio name (Linux) or
+                        // WASAPI device id (Windows)
   std::string display;  // human-readable name
 };
 
-std::string trim_ws(const std::string& s) {
+[[maybe_unused]] std::string trim_ws(const std::string& s) {
   std::size_t b = s.find_first_not_of(" \t\r\n");
   if (b == std::string::npos) return "";
   std::size_t e = s.find_last_not_of(" \t\r\n");
   return s.substr(b, e - b + 1);
 }
 
+#ifdef _WIN32
+// Windows: WASAPI endpoints from GStreamer's device monitor (the wasapi2
+// provider only; loopback "sources" of the speakers are left out).
+std::vector<DeviceInfo> enumerate_devices(bool sources) {
+  std::vector<DeviceInfo> out;
+  GstDeviceMonitor* mon = gst_device_monitor_new();
+  gst_device_monitor_add_filter(mon, sources ? "Audio/Source" : "Audio/Sink",
+                                nullptr);
+  if (gst_device_monitor_start(mon)) {
+    GList* devs = gst_device_monitor_get_devices(mon);
+    for (GList* l = devs; l; l = l->next) {
+      GstDevice* d = GST_DEVICE(l->data);
+      GstStructure* props = gst_device_get_properties(d);
+      if (!props) continue;
+      const char* api = gst_structure_get_string(props, "device.api");
+      const char* id = gst_structure_get_string(props, "device.id");
+      gboolean loopback = FALSE;
+      gst_structure_get_boolean(props, "wasapi2.device.loopback", &loopback);
+      if (api && std::string(api) == "wasapi2" && id && *id && !loopback) {
+        gchar* name = gst_device_get_display_name(d);
+        out.push_back({id, name ? name : id});
+        g_free(name);
+      }
+      gst_structure_free(props);
+    }
+    g_list_free_full(devs, gst_object_unref);
+    gst_device_monitor_stop(mon);
+  }
+  gst_object_unref(mon);
+  return out;
+}
+#else
 // Enumerate PulseAudio sources (sources=true) or sinks (sources=false) via
 // `pactl list`, returning (name, description) pairs. Linux/PulseAudio-specific;
 // the default audio path is cross-platform (autoaudiosrc/autoaudiosink).
@@ -103,6 +138,7 @@ std::vector<DeviceInfo> enumerate_devices(bool sources) {
   pclose(f);
   return out;
 }
+#endif
 
 }  // namespace
 
@@ -378,8 +414,30 @@ void ClientController::setName(const QString& name) {
 }
 
 void ClientController::enumerateDevices() {
-  QVariantList sources;
-  QVariantList sinks;
+  // Device providers can block (a slow driver; under Wine the Windows ones
+  // never return), so enumerate off the GUI thread and hand the lists back to
+  // it. Until then the selectors offer only "Default" / no camera.
+  QPointer<ClientController> self(this);
+  std::thread([self] {
+    QVariantList sources, sinks, cameras;
+    collect_devices(sources, sinks, cameras);
+    clog("devices: " + std::to_string(sources.size()) + " microphones, " +
+         std::to_string(sinks.size()) + " speakers, " +
+         std::to_string(cameras.size()) + " cameras");
+    QMetaObject::invokeMethod(
+        qApp,
+        [self, sources, sinks, cameras] {
+          if (!self) return;
+          emit self->devicesEnumerated(sources, sinks);
+          emit self->camerasEnumerated(cameras);
+        },
+        Qt::QueuedConnection);
+  }).detach();
+}
+
+void ClientController::collect_devices(QVariantList& sources,
+                                       QVariantList& sinks,
+                                       QVariantList& cameras) {
   for (const auto& d : enumerate_devices(true)) {
     QVariantMap m;
     m["name"] = QString::fromStdString(d.name);
@@ -392,10 +450,8 @@ void ClientController::enumerateDevices() {
     m["display"] = QString::fromStdString(d.display);
     sinks << m;
   }
-  emit devicesEnumerated(sources, sinks);
 
-  // Cameras (V4L2 capture devices), via GStreamer's device monitor.
-  QVariantList cameras;
+  // Cameras (V4L2 / Media Foundation), via GStreamer's device monitor.
   QStringList seen;
   GstDeviceMonitor* mon = gst_device_monitor_new();
   gst_device_monitor_add_filter(mon, "Video/Source", nullptr);
@@ -405,10 +461,25 @@ void ClientController::enumerateDevices() {
       GstDevice* d = GST_DEVICE(l->data);
       GstStructure* props = gst_device_get_properties(d);
       const char* path = nullptr;
+      [[maybe_unused]] const char* api = nullptr;
       if (props) {
+        api = gst_structure_get_string(props, "device.api");
         path = gst_structure_get_string(props, "api.v4l2.path");
         if (!path) path = gst_structure_get_string(props, "device.path");
       }
+#ifdef _WIN32
+      // Media Foundation cameras: source "mf:<device path>".
+      if (path && api && std::string(api) == "mediafoundation" && *path &&
+          !seen.contains(QString(path))) {
+        seen << path;
+        gchar* name = gst_device_get_display_name(d);
+        QVariantMap m;
+        m["display"] = name ? QString(name) : QString("Camera");
+        m["source"] = QString("mf:") + path;
+        cameras << m;
+        g_free(name);
+      }
+#endif
       if (path && g_str_has_prefix(path, "/dev/video") &&
           !seen.contains(QString(path))) {
         seen << path;
@@ -430,7 +501,6 @@ void ClientController::enumerateDevices() {
     gst_device_monitor_stop(mon);
   }
   gst_object_unref(mon);
-  emit camerasEnumerated(cameras);
 }
 
 namespace {
