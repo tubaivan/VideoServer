@@ -29,3 +29,4 @@ conference-bundles/
 
 # Windows packages (scripts/win/package.py)
 dist/
+__pycache__/

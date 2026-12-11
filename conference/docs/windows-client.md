@@ -25,6 +25,27 @@ python3 -I scripts/win/package.py --bundle clients.tar.gz
 (or `--pin <64 hex>`, e.g. `cat /var/lib/conference/server.pin` on the server).
 The bundle itself is not put into the zip: it holds a private key.
 
+### One file with everything (`--with-key`)
+
+On a machine whose own client already works with the server:
+
+```sh
+python3 -I scripts/win/package.py --from-local-client --with-key
+#   -> dist/Conference-<version>-win64-<pin8>-<cert>-with-key.zip
+```
+
+`--from-local-client` makes the client bundle here: server address, port and
+certificate from `~/.config/conference/client.conf`, the server pin from the
+local Linux client build (`build-client`; or `--pin`). It checks that the key
+is RSA and belongs to the certificate. `--with-key` puts that bundle into the
+zip, so on Windows only `install.bat` has to be run. (`--bundle X.tar.gz
+--with-key` includes an existing bundle instead.)
+
+That zip contains the private key: it is mode 600, named `...-with-key.zip`,
+the unpacked staging copy is deleted, and the script refuses an output folder
+that git does not ignore (`dist/` is ignored). Keep it like the key: no chat
+or e-mail, delete it after installing.
+
 ## Install (on the Windows PC, no administrator rights)
 
 1. Unzip the package anywhere.
