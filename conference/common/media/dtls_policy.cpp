@@ -20,6 +20,7 @@
 #include "tls.hpp"
 
 #include <openssl/bn.h>
+#include <openssl/ec.h>
 #include <openssl/rsa.h>
 #include <openssl/core_names.h>
 #include <openssl/pem.h>
@@ -29,12 +30,18 @@
 #include <openssl/params.h>
 #include <openssl/ssl.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <gst/gst.h>
+#include <windows.h>
+
+#include <cstring>
+#else
 #include <dlfcn.h>
 #endif
 
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -93,10 +100,14 @@ SetVerifyFn real_set_verify() {
   return fn;
 }
 #else
-// Windows: not hooked yet (the import-table hooks come next). Nothing calls
-// the policy, and install() refuses, so media cannot start without it.
-SetVerifyFn real_set_verify() { return nullptr; }
-SetCipherListFn real_set_cipher_list() { return nullptr; }
+// Windows: the hooks are patched into the import tables of GStreamer's dtls
+// plugin and libstrophe only (install()); our own module still calls
+// OpenSSL directly, so the real functions are simply OpenSSL's.
+SetVerifyFn real_set_verify() { return &::SSL_set_verify; }
+SetCipherListFn real_set_cipher_list() { return &::SSL_CTX_set_cipher_list; }
+DefaultVerifyPathsFn real_default_verify_paths() {
+  return &::SSL_CTX_set_default_verify_paths;
+}
 #endif
 
 // SSL ex_data slot holding GStreamer's original verify callback (heap
@@ -207,6 +218,7 @@ void info_callback(const SSL* ssl, int where, int /*ret*/) {
 bool configure(SSL_CTX* ctx) {
   SetCipherListFn real = real_set_cipher_list();
   if (!real || real(ctx, kCipherList) != 1) return false;
+  if (SSL_CTX_set_ciphersuites(ctx, kCipherSuites13) != 1) return false;
   if (SSL_CTX_set1_groups_list(ctx, kGroups) != 1) return false;
   SSL_CTX_set_dh_auto(ctx, 0);
   {
@@ -222,6 +234,162 @@ bool configure(SSL_CTX* ctx) {
   SSL_CTX_set_info_callback(ctx, info_callback);
   return true;
 }
+
+[[maybe_unused]] bool dbg() {
+  static const bool on = std::getenv("CONF_DTLS_DEBUG") != nullptr;
+  return on;
+}
+
+// --- The hooked OpenSSL entry points (Linux: interposed symbols; Windows:
+//     import-table entries of the dtls plugin / libstrophe) -----------------
+
+// On DTLS connections (GStreamer's), wrap the verify callback with the
+// SDP-fingerprint check; anything else (our control channel) is unchanged.
+void hook_set_verify(SSL* ssl, int mode, SSL_verify_cb cb) {
+  auto real = real_set_verify();
+  if (!real) return;
+  if (ssl && SSL_is_dtls(ssl) && (mode & SSL_VERIFY_PEER)) {
+    delete static_cast<SSL_verify_cb*>(SSL_get_ex_data(ssl, verify_cb_index()));
+    SSL_set_ex_data(ssl, verify_cb_index(), new SSL_verify_cb(cb));
+    real(ssl, mode | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verify_wrapper);
+    return;
+  }
+  real(ssl, mode, cb);
+}
+
+// DTLS contexts get the media policy; anything else is unchanged.
+int hook_set_cipher_list(SSL_CTX* ctx, const char* str) {
+#ifdef _WIN32
+  if (dbg()) { std::fprintf(stderr, "[dtls-hook] set_cipher_list dtls=%d\n", ctx ? int(is_dtls(ctx)) : -1); std::fflush(stderr); }
+#endif
+  if (ctx && is_dtls(ctx)) return configure(ctx) ? 1 : 0;
+  auto real = real_set_cipher_list();
+  return real ? real(ctx, str) : 0;
+}
+
+// libstrophe (the XMPP chat client) calls this on every TLS client context it
+// creates, and offers no other way to configure it. Apply the control-channel
+// policy there (TLS 1.3, ffdhe4096 only, RSA-PSS, security level 3): without
+// it OpenSSL's default groups don't even include ffdhe4096 and Prosody
+// (configured the same way) refuses the handshake. DTLS contexts are left
+// alone.
+int hook_default_verify_paths(SSL_CTX* ctx) {
+  auto real = real_default_verify_paths();
+  const int r = real ? real(ctx) : 0;
+  if (ctx && !is_dtls(ctx)) {
+    try {
+      conf::apply_crypto_policy(ctx);
+      std::lock_guard<std::mutex> lk(g_mu);
+      ++g_tls_contexts;
+    } catch (...) {
+      // Never unwind into C. Fail closed: no TLS 1.3 suites, no TLS 1.2.
+      SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+      SSL_CTX_set_ciphersuites(ctx, "");
+      return 0;
+    }
+  }
+  return r;
+}
+
+#ifdef _WIN32
+// GStreamer >= 1.28 generates its DTLS certificate with an ECDSA P-256 key:
+//   pkey = EVP_PKEY_new(); ec = EC_KEY_new_by_curve_name(..);
+//   EC_KEY_generate_key(ec); EVP_PKEY_assign(pkey, EVP_PKEY_EC, ec);
+//   X509_set_pubkey(x509, pkey); X509_sign(x509, pkey, ..)
+// Within the dtls plugin only, EVP_PKEY_new returns an RSA-4096 key instead
+// and the EC assignment onto it is dropped (the EC key freed): the
+// certificate is signed with RSA-4096 and GStreamer computes the SDP
+// fingerprint from that same certificate. Anything else passes through; if
+// the plugin ever generates keys differently, install()'s self-test fails.
+std::size_t g_rsa_certs = 0;  // guarded by g_mu
+
+EVP_PKEY* hook_pkey_new() {
+  if (dbg()) { std::fprintf(stderr, "[dtls-hook] EVP_PKEY_new -> RSA-%d\n", kCertBits); std::fflush(stderr); }
+  EVP_PKEY* k = EVP_RSA_gen(kCertBits);
+  if (dbg()) { std::fprintf(stderr, "[dtls-hook]   key %p\n", static_cast<void*>(k)); std::fflush(stderr); }
+  if (k) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    ++g_rsa_certs;
+  }
+  return k;  // nullptr: GStreamer gives up on the certificate (fail closed)
+}
+
+int hook_pkey_assign(EVP_PKEY* pkey, int type, void* key) {
+  if (dbg()) { std::fprintf(stderr, "[dtls-hook] EVP_PKEY_assign type %d base %d\n", type, pkey ? EVP_PKEY_get_base_id(pkey) : -1); std::fflush(stderr); }
+  if (type == EVP_PKEY_EC && pkey && EVP_PKEY_get_base_id(pkey) == EVP_PKEY_RSA) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    EC_KEY_free(static_cast<EC_KEY*>(key));  // ownership was to pass to pkey
+#pragma GCC diagnostic pop
+    return 1;
+  }
+  return EVP_PKEY_assign(pkey, type, key);
+}
+
+// Point `module`'s import of `real` (exported by `dll`) at `hook`. The entry
+// is found by its resolved address, so it works with or without import name
+// tables. Returns false if the module does not import it.
+bool patch_import(HMODULE module, HMODULE dll, const char* func, void* hook) {
+  void* real = reinterpret_cast<void*>(GetProcAddress(dll, func));
+  if (!module || !real) return false;
+  auto* base = reinterpret_cast<BYTE*>(module);
+  auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& dir =
+      nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!dir.VirtualAddress) return false;
+  bool patched = false;
+  for (auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+           base + dir.VirtualAddress);
+       imp->Name; ++imp) {
+    for (auto* t = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk);
+         t->u1.Function; ++t) {
+      if (reinterpret_cast<void*>(t->u1.Function) != real) continue;
+      DWORD old = 0;
+      if (!VirtualProtect(&t->u1.Function, sizeof(t->u1.Function),
+                          PAGE_READWRITE, &old))
+        return false;
+      t->u1.Function = reinterpret_cast<ULONG_PTR>(hook);
+      VirtualProtect(&t->u1.Function, sizeof(t->u1.Function), old, &old);
+      patched = true;
+    }
+  }
+  return patched;
+}
+
+// The DLL in the process whose name starts with `prefix` among `module`'s
+// imports (e.g. "libssl-" -> libssl-4-x64.dll), so no OpenSSL version is
+// hard-coded.
+HMODULE imported_dll(HMODULE module, const char* prefix) {
+  if (!module) return nullptr;
+  auto* base = reinterpret_cast<BYTE*>(module);
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
+      base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& dir =
+      nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!dir.VirtualAddress) return nullptr;
+  for (auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+           base + dir.VirtualAddress);
+       imp->Name; ++imp) {
+    const char* name = reinterpret_cast<const char*>(base + imp->Name);
+    if (_strnicmp(name, prefix, std::strlen(prefix)) == 0)
+      return GetModuleHandleA(name);
+  }
+  return nullptr;
+}
+
+// Plain C entry points for the import tables (one calling convention on x64).
+extern "C" {
+void win_set_verify(SSL* s, int m, SSL_verify_cb cb) { hook_set_verify(s, m, cb); }
+int win_set_cipher_list(SSL_CTX* c, const char* l) {
+  return hook_set_cipher_list(c, l);
+}
+int win_default_verify_paths(SSL_CTX* c) { return hook_default_verify_paths(c); }
+EVP_PKEY* win_pkey_new(void) { return hook_pkey_new(); }
+int win_pkey_assign(EVP_PKEY* p, int t, void* k) { return hook_pkey_assign(p, t, k); }
+}
+#endif  // _WIN32
 
 }  // namespace
 
@@ -310,18 +478,94 @@ bool certificate_matches(const std::string& cert_pem,
 }
 
 bool cipher_allowed(const std::string& cipher) {
-  std::istringstream list(kCipherList);
-  std::string item;
-  while (std::getline(list, item, ':')) {
-    if (item == cipher) return true;
+  for (const char* allowed : {kCipherList, kCipherSuites13}) {
+    std::istringstream list(allowed);
+    std::string item;
+    while (std::getline(list, item, ':')) {
+      if (item == cipher) return true;
+    }
   }
   return false;
 }
 
 #ifdef _WIN32
 void install() {
-  throw std::runtime_error(
-      "DTLS no-EC policy is not implemented on Windows yet: media disabled");
+  static std::mutex once_mu;
+  static bool done = false;
+  std::lock_guard<std::mutex> once(once_mu);
+  if (done) return;
+  auto fail = [](const std::string& why) {
+    throw std::runtime_error("DTLS/chat no-EC policy inactive: " + why);
+  };
+
+  // Chat: libstrophe is linked to the client executable, so it is loaded
+  // already (processes without chat, e.g. tests, have none). The chat client
+  // also checks after connecting that the policy reached its context
+  // (tls_contexts_configured), so chat fails closed either way.
+  if (HMODULE strophe = GetModuleHandleA("libstrophe-0.dll")) {
+    HMODULE strophe_ssl = imported_dll(strophe, "libssl-");
+    if (!patch_import(strophe, strophe_ssl, "SSL_CTX_set_default_verify_paths",
+                      reinterpret_cast<void*>(&win_default_verify_paths)))
+      fail("cannot hook SSL_CTX_set_default_verify_paths in libstrophe");
+  }
+
+  // Media: load GStreamer's dtls plugin now (plugins are never unloaded) and
+  // patch its imports before any DTLS agent exists.
+  gst_init(nullptr, nullptr);
+  GstPlugin* plugin = gst_plugin_load_by_name("dtls");
+  if (!plugin) fail("GStreamer dtls plugin not found");
+  gst_object_unref(plugin);
+  HMODULE dtls = GetModuleHandleA("libgstdtls.dll");
+  if (!dtls) fail("libgstdtls.dll not loaded");
+  HMODULE ssl = imported_dll(dtls, "libssl-");
+  HMODULE crypto = imported_dll(dtls, "libcrypto-");
+  if (!ssl || !crypto) fail("dtls plugin does not import OpenSSL");
+  if (!patch_import(dtls, ssl, "SSL_CTX_set_cipher_list",
+                    reinterpret_cast<void*>(&win_set_cipher_list)) ||
+      !patch_import(dtls, ssl, "SSL_set_verify",
+                    reinterpret_cast<void*>(&win_set_verify)) ||
+      !patch_import(dtls, crypto, "EVP_PKEY_new",
+                    reinterpret_cast<void*>(&win_pkey_new)) ||
+      !patch_import(dtls, crypto, "EVP_PKEY_assign",
+                    reinterpret_cast<void*>(&win_pkey_assign)))
+    fail("cannot hook the dtls plugin's OpenSSL imports");
+  if (verify_cb_index() < 0) fail("no SSL ex_data slot");
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!dh_params_locked()) fail("cannot create ffdhe4096 parameters");
+  }
+
+  // Self-test: a dtlsdec creates the process-wide generated certificate and
+  // its DTLS context. Require an RSA >= kCertBits certificate and our policy
+  // on the context, or refuse media.
+  const std::size_t contexts_before = contexts_configured();
+  GstElement* dec = gst_element_factory_make("dtlsdec", nullptr);
+  if (!dec) fail("cannot create dtlsdec");
+  gchar* pem = nullptr;
+  g_object_get(dec, "pem", &pem, nullptr);
+  gst_object_unref(dec);
+  int bits = 0;
+  std::string type;
+  if (pem) {
+    if (BIO* bio = BIO_new_mem_buf(pem, -1)) {
+      if (X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) {
+        if (EVP_PKEY* pk = X509_get0_pubkey(cert)) {
+          bits = EVP_PKEY_get_bits(pk);
+          const char* t = EVP_PKEY_get0_type_name(pk);
+          type = t ? t : "";
+        }
+        X509_free(cert);
+      }
+      BIO_free(bio);
+    }
+    g_free(pem);
+  }
+  if (type != "RSA" || bits < kCertBits)
+    fail("DTLS certificate is " + (type.empty() ? std::string("missing") : type) +
+         "/" + std::to_string(bits) + ", need RSA/" + std::to_string(kCertBits));
+  if (contexts_configured() <= contexts_before)
+    fail("the dtls plugin's context did not get the cipher policy");
+  done = true;
 }
 #else
 void install() {
@@ -386,36 +630,21 @@ std::size_t contexts_configured() {
 }  // namespace conf::media::dtls_policy
 
 #ifndef _WIN32
-// Interposed OpenSSL entry point: on DTLS connections (GStreamer's), wrap the
-// verify callback with the SDP-fingerprint check; anything else (our control
-// channel) is passed through unchanged.
+// Linux: interposed OpenSSL entry points (exported from the executable, see
+// dtls_policy.dynlist), so GStreamer's dtls plugin and libstrophe call these.
 extern "C" void SSL_set_verify(SSL* ssl, int mode, SSL_verify_cb cb) {
-  using namespace conf::media::dtls_policy;
-  auto real = real_set_verify();
-  if (!real) return;
-  if (ssl && SSL_is_dtls(ssl) && (mode & SSL_VERIFY_PEER)) {
-    delete static_cast<SSL_verify_cb*>(SSL_get_ex_data(ssl, verify_cb_index()));
-    SSL_set_ex_data(ssl, verify_cb_index(), new SSL_verify_cb(cb));
-    real(ssl, mode | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verify_wrapper);
-    return;
-  }
-  real(ssl, mode, cb);
+  conf::media::dtls_policy::hook_set_verify(ssl, mode, cb);
 }
 
-// Interposed OpenSSL entry point (exported from the executable). DTLS contexts
-// get the media policy; anything else is passed through unchanged.
 extern "C" int SSL_CTX_set_cipher_list(SSL_CTX* ctx, const char* str) {
-  using namespace conf::media::dtls_policy;
-  if (ctx && is_dtls(ctx)) return configure(ctx) ? 1 : 0;
-  auto real = real_set_cipher_list();
-  return real ? real(ctx, str) : 0;
+  return conf::media::dtls_policy::hook_set_cipher_list(ctx, str);
 }
 
-// Interposed (deprecated) OpenSSL entry point: GStreamer's dtls plugin
-// generates its DTLS certificate with RSA_generate_key_ex(.., 2048, ..); raise
-// that to kCertBits. Our own code uses EVP_RSA_gen and never calls this.
-// GStreamer generates the certificate itself, so the SDP a=fingerprint it
-// advertises stays consistent with the certificate used in the handshake.
+// (Deprecated) GStreamer < 1.28 generates its DTLS certificate with
+// RSA_generate_key_ex(.., 2048, ..); raise that to kCertBits. Our own code
+// uses EVP_RSA_gen and never calls this. GStreamer generates the certificate
+// itself, so the SDP a=fingerprint it advertises stays consistent with the
+// certificate used in the handshake.
 extern "C" int RSA_generate_key_ex(RSA* rsa, int bits, BIGNUM* e,
                                    BN_GENCB* cb) {
   using namespace conf::media::dtls_policy;
@@ -424,29 +653,7 @@ extern "C" int RSA_generate_key_ex(RSA* rsa, int bits, BIGNUM* e,
   return real(rsa, bits < kCertBits ? kCertBits : bits, e, cb);
 }
 
-// Interposed OpenSSL entry point: libstrophe (the XMPP chat client) calls this
-// on every TLS client context it creates, and offers no other way to configure
-// it. Apply the control-channel policy there (TLS 1.3, ffdhe4096 only, RSA-PSS,
-// security level 3): without it OpenSSL's default groups don't even include
-// ffdhe4096 and Prosody (configured the same way) refuses the handshake. Our
-// own code, GStreamer, libnice and Qt never call this function; DTLS contexts
-// are left alone regardless.
 extern "C" int SSL_CTX_set_default_verify_paths(SSL_CTX* ctx) {
-  using namespace conf::media::dtls_policy;
-  auto real = real_default_verify_paths();
-  const int r = real ? real(ctx) : 0;
-  if (ctx && !is_dtls(ctx)) {
-    try {
-      conf::apply_crypto_policy(ctx);
-      std::lock_guard<std::mutex> lk(g_mu);
-      ++g_tls_contexts;
-    } catch (...) {
-      // Never unwind into C. Fail closed: no TLS 1.3 suites, no TLS 1.2.
-      SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
-      SSL_CTX_set_ciphersuites(ctx, "");
-      return 0;
-    }
-  }
-  return r;
+  return conf::media::dtls_policy::hook_default_verify_paths(ctx);
 }
 #endif  // !_WIN32

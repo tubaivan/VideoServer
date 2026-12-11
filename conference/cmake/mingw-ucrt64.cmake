@@ -67,5 +67,10 @@ unset(ENV{PKG_CONFIG_SYSROOT_DIR})
 # CMakeLists.txt before find_package(Qt5).
 set(CONF_HOST_QT_BIN /usr/lib/qt5/bin CACHE PATH "Host Qt 5 tools (moc, uic, rcc)")
 
-# Static libgcc/libstdc++ would mix with the DLLs' shared ones; use the
-# sysroot's DLLs (shipped with the client) consistently.
+# Our code is compiled with Debian's GCC 14, the MSYS2 DLLs with a newer GCC,
+# and libstdc++'s internals differ between them: with MSYS2's
+# libstdc++-6.dll, std::promise::set_value aborts (std::call_once). Link our
+# own libstdc++/libgcc statically; Qt and the other MSYS2 DLLs keep theirs.
+# Only Qt and C types cross between them, never std:: objects.
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libstdc++ -static-libgcc")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "-static-libstdc++ -static-libgcc")

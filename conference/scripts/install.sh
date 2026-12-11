@@ -591,6 +591,10 @@ cmd_server() {
       ask_yn IMPORT "Import it?" y
     fi
     if [ "$IMPORT" = yes ]; then
+      # The server refuses non-RSA keys (no elliptic curves); refuse here
+      # rather than install a server that will not start.
+      openssl pkey -in "$SRC/certs/server.key" -noout -text 2>/dev/null | grep -q '^modulus:' \
+        || die "$SRC/certs/server.key is not an RSA key (the server accepts RSA >= 3072 only); answer 'n' to create a new certificate"
       as_root install -m 600 "$SRC/certs/server.key" "$DATA_DIR/server.key"
       as_root install -m 644 "$SRC/certs/server.crt" "$DATA_DIR/server.crt"
       local pinf; pinf="$(mktemp)"

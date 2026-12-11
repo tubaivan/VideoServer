@@ -22,7 +22,7 @@
 # tools and no media devices; run with wine (scripts/win/run_tests.sh).
 if(CONF_CLIENT_ONLY)
   foreach(_t test_protocol test_frame test_message test_tls test_validation
-             test_net)
+             test_net test_dtls_policy test_webrtc_peer)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE conference-common)
   endforeach()

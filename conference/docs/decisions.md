@@ -757,3 +757,41 @@ the client.
   from bundle, both clients connect to the installed server on two listen
   addresses. The system parts (apt, useradd, systemd, Prosody, ufw) are not
   covered by that test.
+
+## Windows client: cross-compiled on Linux — 2026-12-11
+
+- **Toolchain:** Debian's `g++-mingw-w64-ucrt64` (GCC 14) against the MSYS2
+  UCRT64 packages (`scripts/win/fetch_sysroot.py`, checked against the
+  repository index's SHA-256; ~2.7 GB in `~/win-sysroot`). libstrophe is not
+  packaged there: `scripts/win/build_libstrophe.sh` builds Debian's tarball
+  (checksum from the signed apt index) with two small Windows build fixes.
+  `cmake/mingw-ucrt64.cmake`; Qt's moc/uic/rcc come from the Linux Qt 5.15.
+- **libstdc++ is linked statically** into our executables: with MSYS2's
+  newer `libstdc++-6.dll`, code compiled by GCC 14 aborted in
+  `std::promise::set_value` (std::call_once internals differ). Only Qt and C
+  types cross between our code and the MSYS2 DLLs.
+- **Sockets:** `common/socket_compat.*` (Winsock / POSIX), sockets stay `int`.
+  Config in `%APPDATA%\conference`; `C:\...` and `\\server\...` paths.
+- **DTLS no-EC policy on Windows:** no symbol interposition, so the hooks are
+  patched into the import tables of `libgstdtls.dll` (SSL_CTX_set_cipher_list,
+  SSL_set_verify, EVP_PKEY_new, EVP_PKEY_assign) and `libstrophe-0.dll`
+  (SSL_CTX_set_default_verify_paths); entries are found by the resolved
+  address. Same hook bodies as on Linux.
+- **GStreamer 1.28 generates an ECDSA P-256 DTLS certificate** (1.20/1.26:
+  RSA-2048). In the dtls plugin, EVP_PKEY_new returns an RSA-4096 key and the
+  EC assignment onto it is dropped, so the certificate is RSA-4096 and the SDP
+  fingerprint (computed by GStreamer from it) matches. When Debian moves to
+  GStreamer 1.28 the Linux RSA_generate_key_ex hook will need the same.
+- **Self-test at start** (`install()`): a `dtlsdec` creates the process-wide
+  certificate and its context; media is refused unless the certificate is
+  RSA >= 4096 and the context got the policy.
+- **DTLS 1.3:** OpenSSL 4 negotiates it between two Windows peers; the policy
+  now names its suites explicitly (`kCipherSuites13`: AES-256-GCM,
+  ChaCha20-Poly1305), key share still ffdhe4096 only. Against the Linux
+  server (OpenSSL 3, no DTLS 1.3) it is DTLS 1.2 DHE-RSA as before.
+- **Tests under Wine** (`scripts/win/run_tests.sh`): 9 tests including a real
+  DTLS-SRTP call between two webrtcbins (RSA/4096 certificates, DH/4096 key
+  exchange, tampered fingerprint refused) and TLS 1.3 ffdhe4096 control
+  channel with OpenSSL 4. End to end: `conference-client.exe` under Wine
+  connected to a Linux server (pin, client certificate, hello/welcome/ping).
+  Audio/camera devices and the GUI are not covered by Wine runs.

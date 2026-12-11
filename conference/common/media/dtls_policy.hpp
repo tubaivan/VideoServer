@@ -49,7 +49,13 @@ namespace conf::media::dtls_policy {
 inline constexpr const char* kCipherList =
     "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305";
 
-// Key-exchange group for DTLS (and DTLS 1.3, should it ever be negotiated).
+// Cipher suites allowed for DTLS 1.3 (OpenSSL >= 3.6/4 negotiates it, e.g. the
+// Windows client between two of its own peers). Key exchange is still only
+// kGroups; authentication the RSA certificate.
+inline constexpr const char* kCipherSuites13 =
+    "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
+
+// Key-exchange group for DTLS (DHE in 1.2, the key share in 1.3).
 inline constexpr const char* kGroups = "ffdhe4096";
 
 // RSA size GStreamer's auto-generated DTLS certificate is raised to (its
@@ -128,7 +134,8 @@ std::vector<Handshake> handshakes();
 // Number of DTLS contexts the policy was applied to.
 std::size_t contexts_configured();
 
-// True if the cipher is one of kCipherList (i.e. no ECDHE / RSA key transport).
+// True if the cipher is one of kCipherList or kCipherSuites13 (i.e. no ECDHE,
+// no RSA key transport).
 bool cipher_allowed(const std::string& cipher);
 
 }  // namespace conf::media::dtls_policy

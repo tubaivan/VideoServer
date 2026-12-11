@@ -41,7 +41,7 @@
 namespace {
 
 // Names of the ciphers enabled on a context (TLS 1.2-style list only).
-std::string cipher_names(SSL_CTX* ctx) {
+[[maybe_unused]] std::string cipher_names(SSL_CTX* ctx) {
   std::string out;
   STACK_OF(SSL_CIPHER)* sk = SSL_CTX_get_ciphers(ctx);
   for (int i = 0; i < sk_SSL_CIPHER_num(sk); ++i) {
@@ -142,7 +142,14 @@ int main() {
   CHECK(!dtls_policy::cipher_allowed("ECDHE-RSA-AES256-GCM-SHA384"));
   CHECK(!dtls_policy::cipher_allowed("AES256-GCM-SHA384"));  // RSA transport
   CHECK(!dtls_policy::cipher_allowed(""));
+  CHECK(dtls_policy::cipher_allowed("TLS_AES_256_GCM_SHA384"));        // DTLS 1.3
+  CHECK(dtls_policy::cipher_allowed("TLS_CHACHA20_POLY1305_SHA256"));
+  CHECK(!dtls_policy::cipher_allowed("TLS_AES_128_GCM_SHA256"));
 
+#ifndef _WIN32
+  // Linux: the hook is process-wide (interposed symbol), so this test's own
+  // calls go through it too. On Windows it is patched into the dtls plugin's
+  // and libstrophe's import tables only; the real call below covers it.
   // DTLS context: whatever list is requested, only the policy's DHE suites.
   {
     SSL_CTX* ctx = SSL_CTX_new(DTLS_method());
@@ -162,6 +169,7 @@ int main() {
     CHECK_EQ(cipher_names(ctx), std::string("ECDHE-RSA-AES256-GCM-SHA384:"));
     SSL_CTX_free(ctx);
   }
+#endif
 
   // SDP fingerprint parsing: session/media level, CRLF, case, separators.
   {
