@@ -41,8 +41,10 @@ Then it installs the packages, builds, and sets up:
 | firewall | ufw rules for the client networks, if ufw is active |
 | client bundle | `~/conference-bundles/<name>.tar.gz` |
 
-**Client machines:** copy the bundle (it contains the client's private key)
-and run, from a checkout of the repository on that machine:
+**Client machines:** make an install package on the build machine
+(Linux or Windows, optionally with the bundle inside:
+`docs/client-packages.md`), or copy the bundle (it contains the client's
+private key) and run, from a checkout of the repository on that machine:
 
 ```sh
 scripts/install.sh client ~/clients.tar.gz     # asks the server address and your name

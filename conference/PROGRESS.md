@@ -41,6 +41,7 @@ ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 29 suites pass
 | **GStreamer 1.20 + deadlock (2026-12-10)** | **DONE**: SSRC pinned in SDP on GStreamer < 1.22 (room view on Ubuntu 22.04 clients), peer released off streaming threads (fixed the intermittent test hang) |
 | **M9 install script (2026-12-10)** | **DONE (tested in test mode, not yet on a real machine)**: `scripts/install.sh server / client BUNDLE / add-client / update`; asks listen addresses + client networks; `/usr/local/bin`, `/var/lib/conference` (user `conference`), systemd unit, Prosody, ufw, client bundles; imports a manual `certs/` setup (same pin). `bind_ip` takes a list of addresses |
 | M8 reliability | not started |
+| **Client packages (2026-12-11)** | **DONE (Windows: wine; Linux: test mode)**: Windows client cross-compiled with mingw (`docs/windows-client.md`); `scripts/win/package.py` (zip) and `scripts/linux/package.py` (sources + `install.sh`, built on the target), optionally with the client bundle inside (`--with-key`, git-ignored output only); installers update an installation for the same server without a bundle (`docs/client-packages.md`) |
 
 Server version string: `1.0.0` (`common/version.cpp`), sent in `welcome`.
 

@@ -22,8 +22,10 @@ python3 -I scripts/win/package.py --bundle clients.tar.gz
 #   -> dist/Conference-<version>-win64-<pin8>.zip  (~95 MB)
 ```
 
-(or `--pin <64 hex>`, e.g. `cat /var/lib/conference/server.pin` on the server).
-The bundle itself is not put into the zip: it holds a private key.
+(or `--pin <64 hex>`, e.g. `cat /var/lib/conference/server.pin` on the server:
+an update package). The bundle itself is not put into the zip: it holds a
+private key. All the ways to make packages, Linux included:
+`docs/client-packages.md`.
 
 ### One file with everything (`--with-key`)
 
@@ -61,7 +63,9 @@ or e-mail, delete it after installing.
 | log | `%LOCALAPPDATA%\conference\client.log` (previous run: `client.log.1`) |
 
 `install.bat` refuses a bundle of another server (pins differ), keeps the
-user's levels/devices/camera when re-run (update), restricts the key file to
+user's levels/devices/camera when re-run, and without a bundle updates an
+installed client of the same server (it keeps `server.pin` in the program
+folder; installs before that need the bundle once more), restricts the key file to
 the user, and removes the "downloaded from the Internet" mark from the
 program files. `uninstall.bat` removes the program and shortcuts and asks
 about the settings.

@@ -58,7 +58,8 @@
 # Testing hooks (not for production): CONF_INSTALL_NO_SYSTEM=1 skips apt,
 # sudo, the system user, systemd, Prosody and ufw and installs under
 # CONF_INSTALL_ROOT (prefix, data dir and HOME). CONF_INSTALL_BUILD_DIR
-# overrides the build directory.
+# overrides the build directory. CONF_INSTALL_UPDATE_HINT replaces the
+# "after git pull" hint (the Linux client package sets it).
 
 set -euo pipefail
 umask 022
@@ -762,7 +763,7 @@ cmd_client() {
   ok "start it: conference-client-gui  (or 'Conference' in the menu)"
   info "This machine's address must be in the networks the server allows for '$name'."
   info "The bundle contains a private key: delete it ($bundle)."
-  info "After git pull: scripts/install.sh update"
+  info "${CONF_INSTALL_UPDATE_HINT:-After git pull: scripts/install.sh update}"
 }
 
 # ==============================================================================
@@ -810,6 +811,7 @@ cmd_update() {
   fi
   step "Done"
   [ "$client" = yes ] && info "restart the client to use the new version"
+  [ "$server" = yes ] || [ -z "${CONF_INSTALL_UPDATE_HINT:-}" ] || info "$CONF_INSTALL_UPDATE_HINT"
   return 0
 }
 

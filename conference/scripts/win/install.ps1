@@ -22,7 +22,8 @@
 #   shortcuts Start menu and desktop
 # The client bundle (.tar.gz from the server administrator) holds the client
 # certificate, its private key and the server address. Re-running updates
-# the program and keeps your settings (levels, devices, camera).
+# the program and keeps your settings (levels, devices, camera); without a
+# bundle it updates an installation for the same server (server.pin).
 
 param([string]$Bundle)
 
@@ -39,6 +40,43 @@ function Fail([string]$msg) {
 }
 function Ok([string]$msg) { Write-Host "  $msg" -ForegroundColor Green }
 
+function Install-Program {
+  if (Get-Process -Name $exeName -ErrorAction SilentlyContinue) {
+    Fail 'close the Conference program first, then run install.bat again'
+  }
+  if (Test-Path $appDir) { Remove-Item -LiteralPath $appDir -Recurse -Force }
+  New-Item -ItemType Directory -Path $appDir | Out-Null
+  Copy-Item -Path (Join-Path $here 'app\*') -Destination $appDir -Recurse
+  Copy-Item -LiteralPath (Join-Path $here 'uninstall.bat') -Destination $appDir
+  # The server this installation is for: later packages update it without a bundle.
+  Copy-Item -LiteralPath (Join-Path $here 'server.pin') -Destination $appDir
+  # Files from a downloaded zip carry the "downloaded from the Internet" mark.
+  Get-ChildItem -LiteralPath $appDir -Recurse -File | Unblock-File
+  Ok "program: $appDir"
+}
+
+function Install-Shortcuts {
+  $shell = New-Object -ComObject WScript.Shell
+  $target = Join-Path $appDir "bin\$exeName.exe"
+  foreach ($folder in @([Environment]::GetFolderPath('Programs'),
+                        [Environment]::GetFolderPath('Desktop'))) {
+    $lnk = $shell.CreateShortcut((Join-Path $folder 'Conference.lnk'))
+    $lnk.TargetPath = $target
+    $lnk.WorkingDirectory = Split-Path $target
+    $lnk.Description = 'Conference: audio/video rooms and chat'
+    $lnk.Save()
+  }
+  Ok 'shortcuts: Start menu and desktop ("Conference")'
+}
+
+function Write-Done {
+  Write-Host ''
+  Write-Host 'Done. Start "Conference" from the Start menu or the desktop.' -ForegroundColor Cyan
+  Write-Host 'On the first call Windows may ask to allow network access: allow it for'
+  Write-Host 'private networks (audio/video use UDP).'
+  Write-Host "Log file: $env:LOCALAPPDATA\conference\client.log"
+}
+
 Write-Host 'Conference client installation' -ForegroundColor Cyan
 Write-Host ''
 
@@ -49,11 +87,28 @@ if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
   Fail 'tar.exe not found (Windows 10 1803 or newer is needed)'
 }
 
+$programPin = (Get-Content -LiteralPath (Join-Path $here 'server.pin') -Raw).Trim().ToLower()
+
 # --- the client bundle -------------------------------------------------------
 if (-not $Bundle) {
   $found = @(Get-ChildItem -Path $here -Filter '*.tar.gz' -File)
   if ($found.Count -eq 1) { $Bundle = $found[0].FullName }
   elseif ($found.Count -gt 1) { Fail 'several .tar.gz files here: give the bundle as an argument: install.bat <bundle>' }
+}
+
+# --- update: no bundle, and a client for the same server is installed -------
+$installedPinFile = Join-Path $appDir 'server.pin'
+if (-not $Bundle -and (Test-Path $installedPinFile) -and
+    (Test-Path (Join-Path $confDir 'client.conf'))) {
+  $installedPin = (Get-Content -LiteralPath $installedPinFile -Raw).Trim().ToLower()
+  if ($installedPin -ne $programPin) {
+    Fail 'the installed client is for another server: run install.bat with a client bundle for this one'
+  }
+  Write-Host 'Updating the installed client (settings and certificate are kept).'
+  Install-Program
+  Install-Shortcuts
+  Write-Done
+  exit 0
 }
 if (-not $Bundle) {
   Write-Host 'The client bundle (.tar.gz) comes from the server administrator.'
@@ -87,7 +142,6 @@ try {
 
   # This program accepts only the server it was built for (its pin).
   $bundlePin = (Get-Content -LiteralPath (Join-Path $tmp 'server.pin') -Raw).Trim().ToLower()
-  $programPin = (Get-Content -LiteralPath (Join-Path $here 'server.pin') -Raw).Trim().ToLower()
   if ($bundlePin -ne $programPin) {
     Fail 'this bundle is for another server than this program package (server pins differ)'
   }
@@ -113,17 +167,7 @@ try {
   if (-not $name) { $name = $defName }
   if ($name -match '[#\r\n]' -or $name.Length -gt 64) { Fail 'the name must not contain # and must be at most 64 characters' }
 
-  # --- program ---------------------------------------------------------------
-  if (Get-Process -Name $exeName -ErrorAction SilentlyContinue) {
-    Fail 'close the Conference program first, then run install.bat again'
-  }
-  if (Test-Path $appDir) { Remove-Item -LiteralPath $appDir -Recurse -Force }
-  New-Item -ItemType Directory -Path $appDir | Out-Null
-  Copy-Item -Path (Join-Path $here 'app\*') -Destination $appDir -Recurse
-  Copy-Item -LiteralPath (Join-Path $here 'uninstall.bat') -Destination $appDir
-  # Files from a downloaded zip carry the "downloaded from the Internet" mark.
-  Get-ChildItem -LiteralPath $appDir -Recurse -File | Unblock-File
-  Ok "program: $appDir"
+  Install-Program
 
   # --- settings and certificate ---------------------------------------------
   New-Item -ItemType Directory -Path $confDir -Force | Out-Null
@@ -151,26 +195,11 @@ try {
   [System.IO.File]::WriteAllLines($conf, [string[]]$lines, (New-Object System.Text.UTF8Encoding $false))
   Ok "settings: $conf"
 
-  # --- shortcuts -------------------------------------------------------------
-  $shell = New-Object -ComObject WScript.Shell
-  $target = Join-Path $appDir "bin\$exeName.exe"
-  foreach ($folder in @([Environment]::GetFolderPath('Programs'),
-                        [Environment]::GetFolderPath('Desktop'))) {
-    $lnk = $shell.CreateShortcut((Join-Path $folder 'Conference.lnk'))
-    $lnk.TargetPath = $target
-    $lnk.WorkingDirectory = Split-Path $target
-    $lnk.Description = 'Conference: audio/video rooms and chat'
-    $lnk.Save()
-  }
-  Ok 'shortcuts: Start menu and desktop ("Conference")'
+  Install-Shortcuts
 }
 finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host ''
-Write-Host 'Done. Start "Conference" from the Start menu or the desktop.' -ForegroundColor Cyan
-Write-Host 'On the first call Windows may ask to allow network access: allow it for'
-Write-Host 'private networks (audio/video use UDP).'
+Write-Done
 Write-Host "The bundle contains your private key: delete it now ($Bundle)."
-Write-Host "Log file: $env:LOCALAPPDATA\conference\client.log"
