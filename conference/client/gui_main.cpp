@@ -26,6 +26,12 @@
 #include <QMessageBox>
 #include <QTimer>
 
+#ifdef _WIN32
+#include <windows.h>
+
+#include <filesystem>
+#endif
+
 #include <csignal>
 #include <cstdio>
 #ifndef _WIN32
@@ -47,9 +53,57 @@ void crash_handler(int sig) {
   std::signal(sig, SIG_DFL);
   std::raise(sig);
 }
+#ifdef _WIN32
+// The packaged layout (scripts/win/package.py):
+//   bin\conference-client-gui.exe (+ DLLs, Qt plugins)
+//   lib\gstreamer-1.0\           GStreamer plugins
+//   libexec\gstreamer-1.0\gst-plugin-scanner.exe
+// Point GStreamer there unless the environment already does (development
+// runs under wine set GST_PLUGIN_SYSTEM_PATH to the sysroot).
+void use_packaged_gstreamer() {
+  wchar_t buf[MAX_PATH];
+  const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return;
+  const std::filesystem::path root =
+      std::filesystem::path(buf).parent_path().parent_path();
+  const auto plugins = root / "lib" / "gstreamer-1.0";
+  const auto scanner =
+      root / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe";
+  std::error_code ec;
+  if (!_wgetenv(L"GST_PLUGIN_SYSTEM_PATH") &&
+      std::filesystem::is_directory(plugins, ec))
+    _wputenv_s(L"GST_PLUGIN_SYSTEM_PATH", plugins.wstring().c_str());
+  if (!_wgetenv(L"GST_PLUGIN_SCANNER") &&
+      std::filesystem::exists(scanner, ec))
+    _wputenv_s(L"GST_PLUGIN_SCANNER", scanner.wstring().c_str());
+}
+
+// A GUI-subsystem program has no console: log to
+// %LOCALAPPDATA%\conference\client.log (the previous run's in client.log.1).
+// CONF_LOG_TO_STDERR=1 keeps stderr (tests under wine).
+void log_to_file() {
+  if (_wgetenv(L"CONF_LOG_TO_STDERR")) return;
+  const wchar_t* base = _wgetenv(L"LOCALAPPDATA");
+  if (!base) return;
+  const std::filesystem::path dir = std::filesystem::path(base) / "conference";
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  const auto log = dir / "client.log";
+  const auto old = dir / "client.log.1";
+  std::filesystem::remove(old, ec);
+  std::filesystem::rename(log, old, ec);
+  if (_wfreopen(log.wstring().c_str(), L"w", stderr))
+    setvbuf(stderr, nullptr, _IONBF, 0);  // a crash must not lose the tail
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  log_to_file();
+  use_packaged_gstreamer();
+#endif
   std::signal(SIGSEGV, crash_handler);
   std::signal(SIGABRT, crash_handler);
 #ifdef SIGPIPE

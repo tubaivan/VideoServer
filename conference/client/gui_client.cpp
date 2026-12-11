@@ -473,8 +473,12 @@ void ClientController::collect_devices(QVariantList& sources,
           !seen.contains(QString(path))) {
         seen << path;
         gchar* name = gst_device_get_display_name(d);
+        QString label = name ? QString(name) : QString("Camera");
+        const int colon = label.indexOf(": ");  // "Model: Model" -> "Model"
+        if (colon > 0 && label.left(colon) == label.mid(colon + 2))
+          label = label.left(colon);
         QVariantMap m;
-        m["display"] = name ? QString(name) : QString("Camera");
+        m["display"] = label;
         m["source"] = QString("mf:") + path;
         cameras << m;
         g_free(name);

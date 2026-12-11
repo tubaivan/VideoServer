@@ -26,3 +26,6 @@ compile_commands.json
 # Client bundles (contain a private key): never commit
 *.tar.gz
 conference-bundles/
+
+# Windows packages (scripts/win/package.py)
+dist/

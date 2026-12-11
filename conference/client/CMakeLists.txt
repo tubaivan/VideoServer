@@ -37,6 +37,10 @@ target_compile_definitions(conference-client PRIVATE
 if(Qt5_FOUND)
   add_executable(conference-client-gui gui_main.cpp gui_client.cpp)
   set_target_properties(conference-client-gui PROPERTIES AUTOMOC ON)
+  if(WIN32)
+    # A normal Windows program (no console window); it logs to a file.
+    set_target_properties(conference-client-gui PROPERTIES WIN32_EXECUTABLE ON)
+  endif()
   target_link_libraries(conference-client-gui PRIVATE
     conference-client-lib
     Qt5::Widgets)
