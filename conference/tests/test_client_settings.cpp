@@ -240,6 +240,60 @@ int main() {
     CHECK(msg.find("(compiled in)") != std::string::npos);
   }
 
+  // apply_setup (Windows installer): UTF-16LE with BOM, installer keys only,
+  // other settings kept, an empty name keeps the current one.
+  {
+    write_conf("setup.conf",
+               "server_ip = 10.0.0.1\nname = Old\nmic_volume = 70\n");
+    // "server_ip=10.10.0.5\nname=Иван\ncert=tuba.crt\nkey=tuba.key\nport=8443\n"
+    const std::string utf8 =
+        "server_ip=10.10.0.5\r\nname=\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD\r\n"
+        "cert=tuba.crt\r\nkey=tuba.key\r\nport=8443\r\n";
+    std::string utf16 = "\xFF\xFE";
+    for (std::size_t i = 0; i < utf8.size();) {  // UTF-8 -> UTF-16LE (BMP)
+      unsigned char c = static_cast<unsigned char>(utf8[i]);
+      unsigned cp = c;
+      if (c >= 0xC0) {
+        cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(utf8[i + 1]) & 0x3F);
+        i += 2;
+      } else {
+        ++i;
+      }
+      utf16 += static_cast<char>(cp & 0xFF);
+      utf16 += static_cast<char>(cp >> 8);
+    }
+    std::string err;
+    CHECK(apply_setup(abs_dir + "/setup.conf", utf16, err));
+    ClientConfig c = compiled_defaults();
+    CHECK(load_client_config_file(abs_dir + "/setup.conf", true, c, err));
+    CHECK_EQ(c.server_vpn_ip, "10.10.0.5");
+    CHECK_EQ(c.client_name, "\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD");
+    CHECK_EQ(c.mic_volume, 70);
+    CHECK_EQ(c.client_key_path, abs_dir + "/tuba.key");
+    // Empty name: the current one stays.
+    CHECK(apply_setup(abs_dir + "/setup.conf",
+                      "server_ip=10.10.0.6\nname=\ncert=a.crt\nkey=a.key\n", err));
+    c = compiled_defaults();
+    CHECK(load_client_config_file(abs_dir + "/setup.conf", true, c, err));
+    CHECK_EQ(c.server_vpn_ip, "10.10.0.6");
+    CHECK_EQ(c.client_name, "\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD");
+    // ...but a new file needs one.
+    CHECK(!apply_setup(abs_dir + "/setup-new.conf",
+                       "server_ip=10.10.0.5\ncert=a.crt\nkey=a.key\n", err));
+    // Refused: other keys, paths, bad values, '#'.
+    CHECK(!apply_setup(abs_dir + "/setup.conf",
+                       "server_ip=10.10.0.5\ncert=a.crt\nkey=a.key\ncamera=x\n", err));
+    CHECK(!apply_setup(abs_dir + "/setup.conf",
+                       "server_ip=10.10.0.5\ncert=a.crt\nkey=..\\a.key\n", err));
+    CHECK(!apply_setup(abs_dir + "/setup.conf",
+                       "server_ip=bad address\ncert=a.crt\nkey=a.key\n", err));
+    CHECK(!apply_setup(abs_dir + "/setup.conf",
+                       "server_ip=10.10.0.5\nname=a#b\ncert=a.crt\nkey=a.key\n", err));
+    c = compiled_defaults();
+    CHECK(load_client_config_file(abs_dir + "/setup.conf", true, c, err));
+    CHECK_EQ(c.server_vpn_ip, "10.10.0.6");  // unchanged by the refused ones
+  }
+
   std::system(("rm -rf " + kDir).c_str());
   return finish();
 }

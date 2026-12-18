@@ -111,7 +111,7 @@ git ignores.
 Output names:
 
 - `Conference-<version>-linux-<pin8>[-<cert>-with-key].tar.gz`, about 0.2 MB.
-- `Conference-<version>-win64-<pin8>[-<cert>-with-key].zip`, about 95 MB.
+- `Conference-<version>-win64-<pin8>[-<cert>-with-key]-setup.exe`, about 67 MB.
 
 `-with-key` files are mode 600, and the unpacked staging copy is deleted.
 
@@ -127,18 +127,20 @@ warns about them): commit first. `--worktree` packages the tracked files as
 they are now, for testing. `--ref v1.0` packages a tag. The target needs
 Debian or Ubuntu, sudo and internet access.
 
-**Windows packages carry the built program** with all DLLs and plugins, built
-here with the pin.
+**Windows packages are an NSIS `setup.exe`** with the built program, all
+DLLs and plugins, built here with the pin (needs `makensis`, from Debian's
+`nsis` package).
 
 Check what went into a package:
 
 ```sh
 tar -tzvf dist/Conference-*-linux-*.tar.gz | grep -v /src/
-unzip -l dist/Conference-*-win64-*.zip | grep -v /app/
 ```
 
 The only key must be inside `<cert>.tar.gz`, and only in `-with-key`
-packages.
+packages. A Windows `-with-key-setup.exe` has the bundle built in; one
+without the key in its name has none (`package.py` adds the bundle only with
+`--with-key`).
 
 ## 5. Installing (on the client machine)
 
@@ -159,8 +161,9 @@ cd Conference-1.0.0-linux-0cef9961-maria-with-key
 - `./uninstall.sh` removes the program and keeps the settings. `--purge` also
   deletes the settings, certificate and key.
 
-**Windows:** unzip and run `install.bat`. It installs for the current user,
-with no admin rights. See `docs/windows-client.md`.
+**Windows:** run `setup.exe`. It installs for the current user, with no admin
+rights. Put the bundle next to it unless it is `-with-key`. Uninstall via
+"Apps & features". See `docs/windows-client.md`.
 
 In both cases the user deletes the bundle, or the `-with-key` package,
 afterwards.
@@ -169,12 +172,12 @@ afterwards.
 
 1. Commit your changes and make an update package: `--pin <pin>`, or
    `--from-local-client` without `--with-key`.
-2. The user unpacks it and runs the installer again:
+2. The user runs the new installer (Linux: unpacks it first):
    - Linux: `./install.sh` with no arguments. If no bundle is next to it, it
      updates the installed client. It refuses one made for another server.
-   - Windows: `install.bat`. Without a bundle next to it, it updates the
-     installed client of the same server. Installations made before this
-     change need the bundle once more.
+   - Windows: the new `setup.exe`, without a bundle. It updates the installed
+     client of the same server. Installations made with the old
+     `install.bat` need the bundle once more.
 3. Levels, devices, camera, name and certificate are kept. The user restarts
    the client.
 

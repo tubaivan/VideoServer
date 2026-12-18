@@ -15,23 +15,25 @@
 #
 # You should have received a copy of the GNU General Public License along with
 # VideoServer. If not, see <https://www.gnu.org/licenses/>.
-"""Windows client package: a zip with the program and install.bat.
+"""Windows client package: setup.exe (NSIS).
 
 Builds the client for one server (its pin is compiled in), collects the
 program, every DLL it needs (followed through the import tables), the
-GStreamer and Qt plugins it uses, and the installer scripts, and zips them:
+GStreamer and Qt plugins it uses, and builds an NSIS installer from
+scripts/win/installer.nsi (makensis, Debian package nsis):
 
-    Conference-<version>-win64-<pin8>.zip
-      install.bat / install.ps1 / uninstall.bat   (per user, no admin rights)
-      server.pin                                   (checked against bundles)
-      README.txt, LICENSE
-      app/bin/conference-client-gui.exe + DLLs + Qt plugins
-      app/lib/gstreamer-1.0/*.dll
-      app/libexec/gstreamer-1.0/gst-plugin-scanner.exe
+    Conference-<version>-win64-<pin8>[-<cert>-with-key]-setup.exe
+
+The installer is per user (no admin rights), has an uninstaller and an
+"Apps & features" entry, and updates an installation for the same server
+without a bundle. Program layout under %LOCALAPPDATA%\Programs\Conference:
+    bin/conference-client-gui.exe + DLLs + Qt plugins
+    lib/gstreamer-1.0/*.dll
+    libexec/gstreamer-1.0/gst-plugin-scanner.exe
 
 Usage:
   package.py --bundle clients.tar.gz [--out DIR]   pin from a client bundle
-  package.py --pin <64 hex> [--out DIR]
+  package.py --pin <64 hex> [--out DIR]            (update / bundle separately)
   package.py --from-local-client [--with-key]      everything from this
                                                    machine's working client
 
@@ -40,12 +42,11 @@ from this machine's client.conf (~/.config/conference/client.conf, or
 --client-conf) and the server pin from the local Linux client build
 (build-client, or --pin), and makes the client bundle from them.
 
---with-key puts the client bundle (certificate + PRIVATE KEY) into the zip,
-so install.bat needs nothing else: then the zip is as secret as the key.
-The output directory must be ignored by git, the zip is mode 600 and named
-...-with-key.zip, and the unpacked staging copy is deleted. Without
---with-key the bundle is not in the zip: hand it over separately, or put it
-next to install.bat.
+--with-key builds the client bundle (certificate + PRIVATE KEY) into
+setup.exe, so it needs nothing else: then setup.exe is as secret as the key.
+The output directory must be ignored by git, the file is mode 600 and named
+...-with-key-setup.exe, and the staging copy is deleted. Without --with-key
+the bundle goes next to setup.exe (or setup.exe /BUNDLE=file).
 """
 
 import argparse
@@ -54,12 +55,13 @@ import re
 import shutil
 import subprocess
 import sys
-import zipfile
+import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))                    # scripts/
 from package_common import (SRC, KEY_WARNING, add_client_args, log,  # noqa: E402
-                            package_name, put_bundle, resolve_client)
+                            package_name, put_bundle, resolve_client,
+                            version)
 
 TRIPLE = "x86_64-w64-mingw32ucrt"
 
@@ -92,6 +94,8 @@ def main():
                     help="package the existing build (its pin must match)")
     a = ap.parse_args()
     pin, local = resolve_client(a)
+    if not shutil.which("makensis"):
+        raise SystemExit("error: makensis not found (sudo apt install nsis)")
     prefix = os.path.join(a.sysroot, "ucrt64")
     if not os.path.isdir(os.path.join(prefix, "bin")):
         raise SystemExit(f"error: no sysroot at {a.sysroot} (fetch_sysroot.py)")
@@ -159,38 +163,42 @@ def main():
             todo.append(dst)
     log(f"stage: {len(copied)} DLLs, {len(GST_PLUGINS)} GStreamer plugins")
 
-    # 4. Installer, pin, docs. Windows scripts get CRLF line ends.
-    for f in ("install.bat", "install.ps1", "uninstall.bat", "README.txt"):
-        text = open(os.path.join(HERE, f), encoding="utf-8").read()
-        text = text.replace("\r\n", "\n").replace("\n", "\r\n")
-        # PowerShell 5 reads a BOM-less script as ANSI: add the BOM.
-        enc = "utf-8-sig" if f.endswith(".ps1") else "utf-8"
-        open(os.path.join(stage, f), "w", encoding=enc, newline="").write(text)
-    with open(os.path.join(stage, "server.pin"), "w", newline="") as f:
-        f.write(pin + "\r\n")
-    shutil.copy2(os.path.join(SRC, "..", "LICENSE"), os.path.join(stage, "LICENSE"))
-
-    # 4b. The client bundle (with the private key), if asked for.
+    # 4. The client bundle (with the private key), unpacked for the installer.
+    bundle_dir = None
     if a.with_key:
-        put_bundle(a, local, pin, stage)
-    # 5. Zip (the folder inside the zip carries the name).
-    zpath = os.path.join(a.out, name + ".zip")
-    if os.path.exists(zpath):
-        os.remove(zpath)
+        bundle_dir = os.path.join(stage, "bundle")
+        os.makedirs(bundle_dir, mode=0o700)
+        tgz = put_bundle(a, local, pin, stage)
+        with tarfile.open(tgz) as t:
+            t.extractall(bundle_dir, filter="data")
+        os.remove(tgz)
+
+    # 5. setup.exe
+    out = os.path.join(os.path.abspath(a.out), name + "-setup.exe")
+    if os.path.exists(out):
+        os.remove(out)
+    defs = {"VERSION": version(), "PIN": pin, "APPDIR": os.path.abspath(
+                os.path.join(stage, "app")),
+            "LICENSE": os.path.abspath(os.path.join(SRC, "..", "LICENSE")),
+            "OUTFILE": out}
+    if bundle_dir:
+        defs["BUNDLEDIR"] = os.path.abspath(bundle_dir)
+    cmd = ["makensis", "-V2", "-INPUTCHARSET", "UTF8"] + \
+          [f"-D{k}={v}" for k, v in defs.items()] + \
+          [os.path.join(HERE, "installer.nsi")]
     old = os.umask(0o077 if a.with_key else 0o022)
     try:
-        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-            for root, _, files in os.walk(stage):
-                for f in sorted(files):
-                    full = os.path.join(root, f)
-                    z.write(full, os.path.relpath(full, a.out))
+        r = subprocess.run(cmd, capture_output=True, text=True)
     finally:
         os.umask(old)
+        shutil.rmtree(stage)  # with --with-key it holds the key
+    if r.returncode != 0:
+        sys.stderr.write(r.stdout + r.stderr)
+        raise SystemExit("error: makensis failed")
     if a.with_key:
-        os.chmod(zpath, 0o600)
-        shutil.rmtree(stage)  # the unpacked copy holds the key too
-    size = os.path.getsize(zpath) / (1 << 20)
-    log(f"package: {zpath} ({size:.0f} MB)")
+        os.chmod(out, 0o600)
+    size = os.path.getsize(out) / (1 << 20)
+    log(f"package: {out} ({size:.0f} MB)")
     if a.with_key:
         log(KEY_WARNING)
     return 0

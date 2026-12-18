@@ -808,3 +808,34 @@ the client.
   providers can block (under Wine the Windows ones never return), which froze
   the window at start. The lists arrive via a queued call; until then the
   selectors are empty / "Camera: none".
+
+## Client packages and installers — 2026-12-17
+
+- **Windows: an NSIS `setup.exe`**, replacing the first version (a zip with
+  `install.bat` + PowerShell):
+  - A `.bat` starting `powershell -ExecutionPolicy Bypass` is what antivirus
+    heuristics and AppLocker flag.
+  - PowerShell could not be tested under wine.
+  - A zip is not a normal Windows install.
+  NSIS is built here by `makensis` (Debian `nsis`) and uses only the plugins
+  NSIS ships with (nsDialogs, nsExec, MUI2, FileFunc). The installer is per
+  user (HKCU uninstall entry, no admin rights) and needs nothing on Windows 10/11
+  besides `tar.exe` and `icacls.exe`, which are part of Windows. It is about
+  67 MB (LZMA solid) instead of the 94 MB zip.
+- **The program writes `client.conf` for the installer**
+  (`--apply-setup FILE`, `conf::apply_setup`). NSIS strings are UTF-16, and
+  NSIS cannot read or write UTF-8 files without System-plugin byte handling,
+  so names in Cyrillic would break. NSIS writes the five installer keys as
+  UTF-16LE, and the program converts them and merges them with
+  `save_client_settings`, keeping every other line. It also checks the
+  result loads. An empty name keeps the current one, so the installer never
+  has to read the UTF-8 file.
+- **Updates without a bundle** (both platforms): the installation keeps the
+  server pin (`Programs\Conference\server.pin`,
+  `/usr/local/share/conference/server.pin`), and a newer package for the same
+  pin replaces only the program. So the user can delete the bundle (the
+  private key) after the first install.
+- **Linux packages carry sources** (git HEAD) and build on the target with
+  `scripts/install.sh client`. Binaries from Debian 13 do not run on
+  Ubuntu 22.04, and an AppImage-style bundle of Qt + GStreamer would be a
+  second packaging system to maintain.

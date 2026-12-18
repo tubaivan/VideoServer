@@ -67,6 +67,16 @@ bool save_client_settings(const std::string& path,
                           const std::vector<std::pair<std::string, std::string>>& values,
                           std::string& error);
 
+// Installer support (the Windows setup.exe runs the GUI program with
+// --apply-setup FILE). `text` holds "key=value" lines, UTF-8 or UTF-16LE with
+// a BOM (what NSIS writes), for the keys the installer owns: server_ip, port,
+// name, cert, key. An empty or missing name keeps the current one (the
+// installer cannot read UTF-8 names back). Writes them into the config file at
+// `path` with save_client_settings (other lines kept) and checks that the
+// result loads.
+bool apply_setup(const std::string& path, const std::string& text,
+                 std::string& error);
+
 // Human-readable dump of the effective configuration (for --print-config).
 std::string format_client_config(const ClientConfig& cfg);
 

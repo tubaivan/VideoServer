@@ -27,9 +27,13 @@
 #include <QTimer>
 
 #ifdef _WIN32
+#include <shellapi.h>
 #include <windows.h>
 
+#include <cwchar>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #endif
 
 #include <csignal>
@@ -95,12 +99,42 @@ void log_to_file() {
   if (_wfreopen(log.wstring().c_str(), L"w", stderr))
     setvbuf(stderr, nullptr, _IONBF, 0);  // a crash must not lose the tail
 }
+
+// The installer (scripts/win/installer.nsi) runs
+//   conference-client-gui.exe --apply-setup FILE
+// to write server_ip/port/name/cert/key into client.conf: NSIS writes FILE as
+// UTF-16LE, this writes the config as UTF-8 and keeps the user's other
+// settings. Exit code 0 or 2; the error text goes to FILE.err.
+// Returns -1 when not started that way.
+int run_apply_setup() {
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv) return -1;
+  if (argc != 3 || std::wcscmp(argv[1], L"--apply-setup") != 0) {
+    LocalFree(argv);
+    return -1;
+  }
+  const std::filesystem::path file(argv[2]);
+  LocalFree(argv);
+  std::string error;
+  std::ifstream in(file, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+  if (!in.good() && !in.eof()) error = "setup: cannot read the setup file";
+  if (error.empty() && conf::apply_setup(conf::default_client_config_path(),
+                                         text, error))
+    return 0;
+  std::ofstream(std::filesystem::path(file.wstring() + L".err"), std::ios::binary)
+      << error << "\n";
+  return 2;
+}
 #endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
+  if (const int rc = run_apply_setup(); rc >= 0) return rc;
   log_to_file();
   use_packaged_gstreamer();
 #endif

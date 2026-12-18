@@ -40,6 +40,7 @@ if(Qt5_FOUND)
   if(WIN32)
     # A normal Windows program (no console window); it logs to a file.
     set_target_properties(conference-client-gui PROPERTIES WIN32_EXECUTABLE ON)
+    target_link_libraries(conference-client-gui PRIVATE shell32)  # CommandLineToArgvW
   endif()
   target_link_libraries(conference-client-gui PRIVATE
     conference-client-lib

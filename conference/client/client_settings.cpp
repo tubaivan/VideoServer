@@ -241,6 +241,136 @@ bool save_client_settings(
   return true;
 }
 
+namespace {
+
+// UTF-16LE (after the BOM) -> UTF-8; unpaired surrogates become U+FFFD.
+std::string utf16le_to_utf8(const std::string& in) {
+  std::string out;
+  auto unit = [&](std::size_t i) {
+    return static_cast<std::uint32_t>(static_cast<unsigned char>(in[i])) |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(in[i + 1])) << 8;
+  };
+  for (std::size_t i = 0; i + 1 < in.size(); i += 2) {
+    std::uint32_t c = unit(i);
+    if (c >= 0xD800 && c <= 0xDBFF && i + 3 < in.size() &&
+        unit(i + 2) >= 0xDC00 && unit(i + 2) <= 0xDFFF) {
+      c = 0x10000 + ((c - 0xD800) << 10) + (unit(i + 2) - 0xDC00);
+      i += 2;
+    } else if (c >= 0xD800 && c <= 0xDFFF) {
+      c = 0xFFFD;
+    }
+    if (c < 0x80) {
+      out += static_cast<char>(c);
+    } else if (c < 0x800) {
+      out += static_cast<char>(0xC0 | (c >> 6));
+      out += static_cast<char>(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+      out += static_cast<char>(0xE0 | (c >> 12));
+      out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+      out += static_cast<char>(0x80 | (c & 0x3F));
+    } else {
+      out += static_cast<char>(0xF0 | (c >> 18));
+      out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+      out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+      out += static_cast<char>(0x80 | (c & 0x3F));
+    }
+  }
+  return out;
+}
+
+// A file name in the config directory: no directories, no "..".
+bool plain_file_name(const std::string& s) {
+  return !s.empty() && s.size() <= 128 && s != "." && s != ".." &&
+         s.find_first_of("/\\:") == std::string::npos;
+}
+
+}  // namespace
+
+bool apply_setup(const std::string& path, const std::string& text,
+                 std::string& error) {
+  std::string body;
+  if (text.rfind("\xFF\xFE", 0) == 0)
+    body = utf16le_to_utf8(text.substr(2));
+  else if (text.rfind("\xEF\xBB\xBF", 0) == 0)
+    body = text.substr(3);
+  else
+    body = text;
+
+  static const char* const kKeys[] = {"server_ip", "port", "name", "cert", "key"};
+  std::vector<std::pair<std::string, std::string>> values;
+  std::istringstream in(body);
+  std::string line;
+  while (std::getline(in, line)) {
+    line = trim(line);
+    if (line.empty()) continue;
+    const std::size_t eq = line.find('=');
+    if (eq == std::string::npos) {
+      error = "setup: malformed line: " + line;
+      return false;
+    }
+    const std::string key = trim(line.substr(0, eq));
+    const std::string value = trim(line.substr(eq + 1));
+    bool known = false;
+    for (const char* k : kKeys) known = known || key == k;
+    if (!known) {
+      error = "setup: unknown key: " + key;
+      return false;
+    }
+    for (const auto& kv : values) {
+      if (kv.first == key) {
+        error = "setup: duplicate key: " + key;
+        return false;
+      }
+    }
+    std::uint16_t port = 0;
+    if (key == "server_ip" && !valid_server_addr(value)) {
+      error = "setup: invalid server address: " + value;
+      return false;
+    }
+    if (key == "port" && !parse_port(value, port)) {
+      error = "setup: invalid port: " + value;
+      return false;
+    }
+    if ((key == "cert" || key == "key") && !plain_file_name(value)) {
+      error = "setup: " + key + " must be a file name: " + value;
+      return false;
+    }
+    if (key == "name") {
+      if (value.empty()) continue;  // keep the current name
+      std::size_t chars = 0;  // UTF-8: count the non-continuation bytes
+      for (char ch : value) chars += (static_cast<unsigned char>(ch) & 0xC0) != 0x80;
+      if (chars > 64) {
+        error = "setup: the name is longer than 64 characters";
+        return false;
+      }
+    }
+    values.emplace_back(key, value);
+  }
+  for (const char* k : {"server_ip", "cert", "key"}) {
+    bool have = false;
+    for (const auto& kv : values) have = have || kv.first == k;
+    if (!have) {
+      error = std::string("setup: missing ") + k;
+      return false;
+    }
+  }
+  bool have_name = false;
+  for (const auto& kv : values) have_name = have_name || kv.first == "name";
+  if (!have_name) {
+    ClientConfig old;
+    std::string ignored;
+    if (!load_client_config_file(path, false, old, ignored) ||
+        old.client_name.empty()) {
+      error = "setup: no display name given and none configured";
+      return false;
+    }
+  }
+  if (!save_client_settings(path, values, error)) return false;
+  ClientConfig check;
+  if (!load_client_config_file(path, true, check, error)) return false;
+  return true;
+}
+
 std::string format_client_config(const ClientConfig& cfg) {
   std::ostringstream o;
   o << "server_ip    = " << cfg.server_vpn_ip << "\n"
