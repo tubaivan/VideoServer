@@ -168,14 +168,16 @@ bool RoomManager::join(const std::string& id, const std::string& room_name,
     return false;
   }
 
-  // Leave any current room first (broadcasts a leave update).
-  if (!p.room.empty()) {
-    leave_locked(id);
-  }
-
+  // Reject a full room before leaving the current one, so a failed join never
+  // evicts the participant from their current room.
   if (static_cast<int>(room->participants.size()) >= room->capacity) {
     error = "room full";
     return false;
+  }
+
+  // Leave any current room first (broadcasts a leave update).
+  if (!p.room.empty()) {
+    leave_locked(id);
   }
 
   room->participants.push_back(id);

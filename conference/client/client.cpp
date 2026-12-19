@@ -272,7 +272,10 @@ bool ConferenceClient::route_media(const Message& msg) {
     return true;
   }
   if (msg.type == MessageType::MediaIce) {
-    if (msg.payload.contains("mline") && msg.payload.contains("candidate")) {
+    if (msg.payload.contains("mline") &&
+        msg.payload["mline"].is_number_integer() &&
+        msg.payload.contains("candidate") &&
+        msg.payload["candidate"].is_string()) {
       peer_->add_ice_candidate(msg.payload["mline"].get<int>(),
                                msg.payload["candidate"].get<std::string>());
     }

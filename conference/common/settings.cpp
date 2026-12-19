@@ -58,6 +58,14 @@ ServerSettings load_settings(SqliteDb& db) {
     s.max_clients = static_cast<std::size_t>(maxc);
   }
 
+  std::uint64_t idle = 0;
+  if (parse_u64(get_config(db, "client_timeout",
+                           std::to_string(kDefaultClientTimeoutSec)),
+                idle) &&
+      (idle == 0 || (idle >= 5 && idle <= 3600))) {
+    s.client_timeout = static_cast<unsigned>(idle);
+  }
+
   s.cert_path = get_config(db, "cert_path", "");
   s.key_path = get_config(db, "key_path", "");
 

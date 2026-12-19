@@ -38,6 +38,9 @@ struct ServerSettings {
   std::uint16_t control_port = kDefaultControlPort;
   std::size_t io_threads = 0;    // 0 = auto (hardware concurrency)
   std::size_t max_clients = 0;   // 0 = unset
+  // Close a connection that sent nothing (not even a ping) for this long;
+  // 0 = never.
+  unsigned client_timeout = kDefaultClientTimeoutSec;
   std::string cert_path;         // empty = unset
   std::string key_path;          // empty = unset
 

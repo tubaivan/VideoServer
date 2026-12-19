@@ -110,6 +110,11 @@ int main() {
   CHECK(validate_server_config("max_clients", "100", err));
   CHECK(!validate_server_config("max_clients", "0", err));
   CHECK(!validate_server_config("max_clients", "100001", err));
+  CHECK(validate_server_config("client_timeout", "13", err));
+  CHECK(validate_server_config("client_timeout", "0", err));  // never
+  CHECK(!validate_server_config("client_timeout", "4", err));
+  CHECK(!validate_server_config("client_timeout", "3601", err));
+  CHECK(!validate_server_config("client_timeout", "x", err));
   CHECK(validate_server_config("io_threads", "0", err));  // 0 = auto
   CHECK(validate_server_config("io_threads", "8", err));
   CHECK(validate_server_config("io_threads", "4096", err));

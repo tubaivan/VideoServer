@@ -839,3 +839,34 @@ the client.
   `scripts/install.sh client`. Binaries from Debian 13 do not run on
   Ubuntu 22.04, and an AppImage-style bundle of Qt + GStreamer would be a
   second packaging system to maintain.
+
+## Dead clients and stuck teardowns — 2026-12-19
+
+- **Keepalive timeout.** The server never noticed a client that vanished
+  without closing the connection (power off, VPN or Wi-Fi gone). Its session,
+  WebRTC peer and room slot stayed until TCP gave up, which can take minutes,
+  or hours when nothing is written. Now:
+  - clients ping every 4 s on a fixed schedule (`kClientPingIntervalMs`).
+    Before, they pinged only when nothing arrived for 4 s, so a chatty server
+    would have looked like a silent client;
+  - the server closes a connection that sent nothing for `client_timeout`
+    (default 13 s = three missed pings + 1 s) and tears down as on a normal
+    disconnect. The log says "no message for 13 s (keepalive missed)".
+  Old clients ping only when the server is quiet. The server sends nothing
+  periodically, so they are still kept alive in practice.
+- **Pipeline teardown off the GLib thread** (`GstRuntime::retire`).
+  `gst_element_set_state(NULL)` waits for every streaming thread and has no
+  timeout. It ran on the one GLib thread all peers share, so one stuck
+  element froze media for every room. Now the destructor detaches the peer
+  on the GLib thread, and a thread of its own stops and unrefs the pipeline.
+  A watchdog on the GLib thread logs a teardown that runs longer than 5 s
+  ("[media] teardown of pipelineN still running after N s"). Then
+  `gdb -p <pid> -batch -ex "thread apply all bt"` shows the element. A stuck
+  teardown now costs one thread, not the server.
+  - This needs every callback to survive the peer: the pipeline can still
+    run after `~WebRtcPeer`. The appsink and promise handlers already used
+    weak references. The three webrtcbin signals connected in the
+    constructor (negotiation-needed, ice-candidate, pad-added), where
+    `weak_from_this()` is empty, now get a shared `SignalCtx` (mutex + raw
+    pointer) that the destructor clears. So a running handler either finishes
+    first or sees nullptr.

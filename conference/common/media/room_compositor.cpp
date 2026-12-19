@@ -375,14 +375,27 @@ GstFlowReturn RoomCompositor::s_on_encoded(GstElement* sink, gpointer self) {
 void RoomCompositor::on_encoded(GstSample* sample) {
   GstBuffer* buf = gst_sample_get_buffer(sample);
   if (!buf) return;
-  std::lock_guard<std::mutex> lk(mutex_);
-  ++encoded_;
-  if (!GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT)) {
-    if (last_keyframe_) gst_buffer_unref(last_keyframe_);
-    last_keyframe_ = gst_buffer_ref(buf);
+  // Snapshot the viewers (each ref'd) under the lock, then push outside it.
+  // gst_app_src_push_buffer can block on a viewer whose pipeline is stalled
+  // (its appsrc has max-bytes set, e.g. after that client dropped), and
+  // remove_viewer / remove_camera need the lock to tear down exactly that
+  // viewer — holding it while pushing would deadlock the whole room.
+  std::vector<GstElement*> targets;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    ++encoded_;
+    if (!GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT)) {
+      if (last_keyframe_) gst_buffer_unref(last_keyframe_);
+      last_keyframe_ = gst_buffer_ref(buf);
+    }
+    targets.reserve(viewers_.size());
+    for (const auto& [id, src] : viewers_)
+      targets.push_back(GST_ELEMENT(gst_object_ref(src)));
   }
-  for (auto& [id, src] : viewers_)
+  for (GstElement* src : targets) {
     gst_app_src_push_buffer(GST_APP_SRC(src), restamped(buf));
+    gst_object_unref(src);
+  }
 }
 
 }  // namespace conf::media

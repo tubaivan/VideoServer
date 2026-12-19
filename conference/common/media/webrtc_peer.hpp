@@ -34,6 +34,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -236,6 +237,20 @@ class WebRtcPeer : public std::enable_shared_from_this<WebRtcPeer> {
   static GstFlowReturn s_on_new_sample(GstElement*, gpointer);
   static GstFlowReturn s_on_new_video_sample(GstElement*, gpointer);
   static GstFlowReturn s_on_channel_video_sample(GstElement*, gpointer);
+
+  // user_data of the webrtcbin signals connected in the constructor, where
+  // weak_from_this() is still empty. The destructor clears `self` under `m`,
+  // so a handler running on a webrtcbin thread either finishes first or sees
+  // nullptr: the pipeline is stopped later, off the GLib thread
+  // (GstRuntime::retire), so handlers can fire after the destructor.
+ public:
+  struct SignalCtx {
+    std::mutex m;
+    WebRtcPeer* self = nullptr;
+  };
+
+ private:
+  std::shared_ptr<SignalCtx> signal_ctx_ = std::make_shared<SignalCtx>();
 
   GstRuntime& rt_;
   GstElement* pipeline_ = nullptr;

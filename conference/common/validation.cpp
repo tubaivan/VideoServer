@@ -311,6 +311,10 @@ bool validate_server_config(std::string_view key, std::string_view value,
     std::uint64_t n = 0;
     if (!parse_u64(value, n) || n < 1 || n > 100000)
       return reject("max_clients must be an integer in 1-100000");
+  } else if (key == "client_timeout") {
+    std::uint64_t n = 0;
+    if (!parse_u64(value, n) || (n != 0 && (n < 5 || n > 3600)))
+      return reject("client_timeout must be 0 (never) or 5-3600 seconds");
   } else if (key == "io_threads") {
     std::uint64_t n = 0;
     if (!parse_u64(value, n) || n > 4096)

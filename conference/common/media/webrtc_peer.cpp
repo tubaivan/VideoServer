@@ -133,6 +133,11 @@ WeakSelf* make_weak(WebRtcPeer* self) {
 // GDestroyNotify (promise user_data).
 void free_weak(gpointer d) { delete static_cast<WeakSelf*>(d); }
 
+// GClosureNotify for the SignalCtx user_data of the webrtcbin signals.
+void free_signal_ctx(gpointer d, GClosure*) {
+  delete static_cast<std::shared_ptr<WebRtcPeer::SignalCtx>*>(d);
+}
+
 // GClosureNotify (signal user_data via g_signal_connect_data).
 void free_weak_closure(gpointer d, GClosure*) { delete static_cast<WeakSelf*>(d); }
 
@@ -180,11 +185,17 @@ WebRtcPeer::WebRtcPeer(GstRuntime& rt, GstElement* shared_pipeline)
 }
 
 WebRtcPeer::~WebRtcPeer() {
-  rt_.invoke([this] {
-    if (owns_pipeline_ && pipeline_) {
-      gst_element_set_state(pipeline_, GST_STATE_NULL);
-      gst_object_unref(pipeline_);
-    }
+  {
+    // Handlers with raw user_data stop here (see SignalCtx).
+    std::lock_guard<std::mutex> lk(signal_ctx_->m);
+    signal_ctx_->self = nullptr;
+  }
+  GstElement* retired = nullptr;
+  rt_.invoke([this, &retired] {
+    // Stopped off the GLib thread: a stuck teardown must not stall every
+    // other peer. Every handler reaches this peer through a weak reference
+    // or SignalCtx, so nothing touches it once it is gone.
+    if (owns_pipeline_ && pipeline_) retired = pipeline_;
     pipeline_ = nullptr;
     webrtc_ = nullptr;
     recv_tee_ = nullptr;
@@ -194,6 +205,7 @@ WebRtcPeer::~WebRtcPeer() {
     g_list_free(pending_ice_);
     pending_ice_ = nullptr;
   });
+  if (retired) rt_.retire(retired);
 }
 
 void WebRtcPeer::add_audio_source(const std::string& wave) {
@@ -820,11 +832,15 @@ void WebRtcPeer::do_init() {
   gst_bin_add(GST_BIN(pipeline_), webrtc_);
   gst_element_sync_state_with_parent(webrtc_);
 
-  g_signal_connect(webrtc_, "on-negotiation-needed",
-                   G_CALLBACK(s_on_negotiation_needed), this);
-  g_signal_connect(webrtc_, "on-ice-candidate", G_CALLBACK(s_on_ice_candidate),
-                   this);
-  g_signal_connect(webrtc_, "pad-added", G_CALLBACK(s_on_pad_added), this);
+  signal_ctx_->self = this;
+  auto connect = [this](const char* signal, GCallback cb) {
+    g_signal_connect_data(webrtc_, signal, cb,
+                          new std::shared_ptr<SignalCtx>(signal_ctx_),
+                          free_signal_ctx, GConnectFlags(0));
+  };
+  connect("on-negotiation-needed", G_CALLBACK(s_on_negotiation_needed));
+  connect("on-ice-candidate", G_CALLBACK(s_on_ice_candidate));
+  connect("pad-added", G_CALLBACK(s_on_pad_added));
   // Check every DTLS peer certificate against the remote SDP fingerprint
   // (dtls_policy); the dtlssrtpdec is added before any DTLS packet arrives.
   g_signal_connect_data(webrtc_, "deep-element-added",
@@ -1228,7 +1244,10 @@ void WebRtcPeer::do_on_channel_video_pad(GstPad* pad, int mline,
 /* --- static signal / promise handlers ------------------------------------ */
 
 void WebRtcPeer::s_on_negotiation_needed(GstElement*, gpointer data) {
-  auto* self = static_cast<WebRtcPeer*>(data);
+  SignalCtx& ctx = **static_cast<std::shared_ptr<SignalCtx>*>(data);
+  std::lock_guard<std::mutex> lk(ctx.m);
+  WebRtcPeer* self = ctx.self;
+  if (!self) return;
   self->negotiation_needed_ = true;
   if (self->is_offerer_ && !self->offer_created_) {
     self->offer_created_ = true;
@@ -1238,13 +1257,19 @@ void WebRtcPeer::s_on_negotiation_needed(GstElement*, gpointer data) {
 
 void WebRtcPeer::s_on_ice_candidate(GstElement*, guint mline, gchar* candidate,
                                     gpointer data) {
-  auto* self = static_cast<WebRtcPeer*>(data);
+  SignalCtx& ctx = **static_cast<std::shared_ptr<SignalCtx>*>(data);
+  std::lock_guard<std::mutex> lk(ctx.m);
+  WebRtcPeer* self = ctx.self;
+  if (!self) return;
   if (self->on_ice_)
     self->on_ice_(static_cast<int>(mline), candidate ? candidate : "");
 }
 
 void WebRtcPeer::s_on_pad_added(GstElement*, GstPad* pad, gpointer data) {
-  auto* self = static_cast<WebRtcPeer*>(data);
+  SignalCtx& ctx = **static_cast<std::shared_ptr<SignalCtx>*>(data);
+  std::lock_guard<std::mutex> lk(ctx.m);
+  WebRtcPeer* self = ctx.self;
+  if (!self) return;
   self->do_on_pad_added(pad);
 }
 

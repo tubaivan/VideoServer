@@ -31,6 +31,8 @@
 #include "test_certs.hpp"
 #include "tls.hpp"
 
+#include <thread>
+#include <chrono>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -401,6 +403,50 @@ int main() {
     }
     c.close();
     chat_server.stop();
+  }
+
+  // --- Keepalive: a client that sends nothing for client_timeout is closed;
+  //     one that pings stays (clients ping every kClientPingIntervalMs).
+  {
+    ServerSettings si = s;
+    si.client_timeout = 2;
+    ConferenceServer idle_server(si, db_path);
+    idle_server.start();
+    auto hello_ok = [](ConferenceClient& c) {
+      Message hello;
+      hello.type = MessageType::Hello;
+      Message welcome;
+      return c.send(hello) && c.receive(welcome) &&
+             welcome.type == MessageType::Welcome;
+    };
+
+    ConferenceClient silent(make_cfg("", idle_server.port(), pin, "silent"));
+    CHECK_NOTHROW(silent.connect());
+    CHECK(hello_ok(silent));
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(silent.wait_readable(6000));  // the server closes the connection
+    Message m;
+    CHECK(!silent.receive(m));
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+    CHECK(waited >= 1500 && waited <= 4500);
+    silent.close();
+
+    ConferenceClient pinger(make_cfg("", idle_server.port(), pin, "pinger"));
+    CHECK_NOTHROW(pinger.connect());
+    CHECK(hello_ok(pinger));
+    for (int i = 0; i < 5; ++i) {  // 5 s, longer than the timeout
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      Message ping;
+      ping.type = MessageType::Ping;
+      Message pong;
+      CHECK(pinger.send(ping));
+      CHECK(pinger.receive(pong));
+      CHECK_EQ(static_cast<int>(pong.type), static_cast<int>(MessageType::Pong));
+    }
+    pinger.close();
+    idle_server.stop();
   }
 
   // --- Several listen addresses (bind_ip list): reachable on each, not on

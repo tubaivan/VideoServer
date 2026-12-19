@@ -105,6 +105,10 @@ class ConferenceServer {
   RoomManager room_manager_;
   std::atomic<int> received_buffers_{0};
 
+  // Accepted-but-not-yet-finished connections (incremented in accept_loop,
+  // decremented when handle_connection ends). Enforces max_clients.
+  std::atomic<std::size_t> active_conns_{0};
+
   // Live connections, so stop() can close them and let their coroutines finish
   // (destroying their WebRtcPeer) before rt_ and pool_ are torn down.
   std::mutex conn_mutex_;

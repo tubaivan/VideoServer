@@ -36,6 +36,12 @@ inline constexpr std::size_t kMaxFrameSize = 256 * 1024;
 // into each client build; this is not a secret.
 inline constexpr std::uint16_t kDefaultControlPort = 8443;
 
+// Clients send a ping every kClientPingIntervalMs. The server closes a
+// connection that sent nothing for client_timeout seconds (server_config,
+// default kDefaultClientTimeoutSec: three missed pings).
+inline constexpr int kClientPingIntervalMs = 4000;
+inline constexpr unsigned kDefaultClientTimeoutSec = 13;
+
 enum class MessageType : std::uint8_t {
   Hello = 1,
   Welcome,

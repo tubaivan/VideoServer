@@ -106,6 +106,37 @@ double sample_rms(GstSample* sample) {
   return n > 0 ? std::sqrt(sum / n) : 0.0;
 }
 
+// Keepalive watchdog state of one connection (see idle_watchdog). Used only
+// on the connection's strand.
+struct IdleState {
+  explicit IdleState(const boost::asio::any_io_executor& ex) : timer(ex) {}
+  boost::asio::steady_timer timer;
+  std::chrono::steady_clock::time_point last_rx = std::chrono::steady_clock::now();
+  bool timed_out = false;
+  bool done = false;
+};
+
+// Closes `conn` when nothing arrived for `timeout`: a client that vanished
+// without closing (power off, VPN or Wi-Fi gone) must not keep its session,
+// media peer and room slot until TCP gives up (minutes to hours). Clients
+// ping every kClientPingIntervalMs.
+boost::asio::awaitable<void> idle_watchdog(std::shared_ptr<AsyncSsl> conn,
+                                           std::shared_ptr<IdleState> st,
+                                           std::chrono::seconds timeout) {
+  for (;;) {
+    st->timer.expires_after(std::chrono::seconds(1));
+    boost::system::error_code ec;
+    co_await st->timer.async_wait(
+        boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    if (ec || st->done) co_return;
+    if (std::chrono::steady_clock::now() - st->last_rx >= timeout) {
+      st->timed_out = true;
+      conn->close();  // the reader's pending read fails: normal disconnect
+      co_return;
+    }
+  }
+}
+
 // Thread-safe outbound frame queue, drained by the per-connection writer
 // coroutine. A short poll interval avoids a lost-wakeup race.
 struct WriteQueue {
@@ -292,6 +323,16 @@ boost::asio::awaitable<void> ConferenceServer::accept_loop(
         socket, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
     if (ec) break;  // acceptor closed / io stopped
     std::string peer_ip = socket.remote_endpoint().address().to_string();
+    // max_clients (0 = unlimited): refuse the connection before spending any
+    // work on it. The increment is balanced by handle_connection's guard.
+    if (settings_.max_clients != 0 &&
+        active_conns_.fetch_add(1, std::memory_order_relaxed) >=
+            settings_.max_clients) {
+      active_conns_.fetch_sub(1, std::memory_order_relaxed);
+      log("connection from " + peer_ip + " rejected: server full (" +
+          std::to_string(settings_.max_clients) + " clients)");
+      continue;
+    }
     log("connection from " + peer_ip);
     // One strand per connection: the reader (handle_connection) and the
     // writer coroutine both use the same SSL object, and OpenSSL forbids
@@ -343,6 +384,13 @@ std::optional<int> ConferenceServer::authorize_peer(
 
 boost::asio::awaitable<void> ConferenceServer::handle_connection(
     boost::asio::ip::tcp::socket socket, std::string peer_ip) {
+  // Balance the increment in accept_loop on every exit path, including the
+  // early returns below and a rejected handshake.
+  struct CountGuard {
+    std::atomic<std::size_t>& count;
+    ~CountGuard() { count.fetch_sub(1, std::memory_order_relaxed); }
+  } count_guard{active_conns_};
+
   SSL* ssl = SSL_new(ssl_ctx_.get());
   if (!ssl) co_return;
 
@@ -387,6 +435,20 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
 
   auto send = [queue](const Message& m) { queue->push(m.serialize()); };
 
+  auto idle = std::make_shared<IdleState>(strand);
+  struct IdleGuard {
+    std::shared_ptr<IdleState> st;
+    ~IdleGuard() {
+      st->done = true;
+      st->timer.cancel();
+    }
+  } idle_guard{idle};
+  if (settings_.client_timeout != 0)
+    boost::asio::co_spawn(
+        strand,
+        idle_watchdog(conn, idle, std::chrono::seconds(settings_.client_timeout)),
+        boost::asio::detached);
+
   const std::string session_id = make_session_id();
   // Until hello supplies the client's configured name.
   std::string client_name = "client-" + std::to_string(*client_id);
@@ -418,7 +480,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     peer.reset();
     current_room.clear();
   };
-  auto create_media = [&](const std::string& room) {
+  auto create_media = [&](std::string room) -> boost::asio::awaitable<void> {
     log("create_media: " + session_id + " room=" + room);
     peer = std::make_shared<media::WebRtcPeer>(rt_);
     peer->set_on_sdp([queue, session_id](const std::string& type,
@@ -480,12 +542,21 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     // assigns an SSRC, then create the offer. Creating the offer before the SSRC
     // exists yields an SDP missing a=ssrc that the answerer cannot negotiate.
     peer->play();
+    // Push the silence stream at 20 ms intervals without blocking the I/O
+    // thread: each iteration waits on a timer instead of sleeping.
+    boost::asio::steady_timer bootstrap(
+        co_await boost::asio::this_coro::executor);
     for (int i = 0; i < 20; ++i) {
       push_silence(appsrc);
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      bootstrap.expires_after(std::chrono::milliseconds(20));
+      boost::system::error_code ec;
+      co_await bootstrap.async_wait(
+          boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+      if (ec) break;  // shutting down
     }
     peer->create_offer();
     current_room = room;
+    co_return;
   };
 
   const auto connected_at = std::chrono::steady_clock::now();
@@ -502,10 +573,14 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     }
     if (!ok) {
       reason = !running_.load() ? "server shutting down"
-                                : "read failed: " + conn->last_error();
+               : idle->timed_out
+                   ? "no message for " + std::to_string(settings_.client_timeout) +
+                         " s (keepalive missed)"
+                   : "read failed: " + conn->last_error();
       break;  // EOF / peer closed
     }
     last_rx = std::chrono::steady_clock::now();
+    idle->last_rx = last_rx;
 
     Message msg;
     try {
@@ -557,7 +632,9 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
       }
       case MessageType::MediaIce: {
         if (peer && msg.payload.contains("mline") &&
-            msg.payload.contains("candidate")) {
+            msg.payload["mline"].is_number_integer() &&
+            msg.payload.contains("candidate") &&
+            msg.payload["candidate"].is_string()) {
           peer->add_ice_candidate(msg.payload["mline"].get<int>(),
                                   msg.payload["candidate"].get<std::string>());
         }
@@ -656,7 +733,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
           // Re-wire media for the (new) room: tear down any previous room's
           // peer, then create a fresh one wired into this room's mixer.
           destroy_media();
-          create_media(room_name);
+          co_await create_media(room_name);
         }
         break;
       }

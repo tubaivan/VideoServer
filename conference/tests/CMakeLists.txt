@@ -84,6 +84,12 @@ target_link_libraries(test_video_channels PRIVATE conference-common)
 add_executable(test_room_compositor test_room_compositor.cpp)
 target_link_libraries(test_room_compositor PRIVATE conference-common)
 
+add_executable(test_gst_retire test_gst_retire.cpp)
+target_link_libraries(test_gst_retire PRIVATE conference-common)
+
+add_executable(test_compositor_stalled_viewer test_compositor_stalled_viewer.cpp)
+target_link_libraries(test_compositor_stalled_viewer PRIVATE conference-common)
+
 add_executable(test_echo_mixer test_echo_mixer.cpp)
 target_link_libraries(test_echo_mixer PRIVATE conference-common)
 
@@ -186,6 +192,10 @@ add_test(NAME mixminus COMMAND test_mixminus)
 add_test(NAME echo_mixer COMMAND test_echo_mixer)
 add_test(NAME video_channels COMMAND test_video_channels)
 add_test(NAME room_compositor COMMAND test_room_compositor)
+add_test(NAME gst_retire COMMAND test_gst_retire)
+set_tests_properties(gst_retire PROPERTIES TIMEOUT 60)
+add_test(NAME compositor_stalled_viewer COMMAND test_compositor_stalled_viewer)
+set_tests_properties(compositor_stalled_viewer PROPERTIES TIMEOUT 60)
 add_test(NAME screen_share COMMAND test_screen_share)
 add_test(NAME camera COMMAND test_camera)
 set_tests_properties(camera PROPERTIES TIMEOUT 120)

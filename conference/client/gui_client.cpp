@@ -60,6 +60,7 @@ namespace conf_gui {
 
 using conf::Message;
 using conf::MessageType;
+using conf::kClientPingIntervalMs;
 
 namespace {
 
@@ -569,20 +570,29 @@ void ClientController::run() {
 
   refreshRooms();
 
-  // Keepalive: the socket has a 10 s read timeout, so a quiet connection
-  // (e.g. before joining a room) would otherwise be dropped. When nothing
-  // arrives for 4 s, ping from this same thread (no concurrent SSL_read).
+  // Keepalive: a ping every kClientPingIntervalMs, whatever arrives: the
+  // server closes a connection that sent nothing for client_timeout (three
+  // missed pings), and our socket has a 10 s read timeout. Pings go from this
+  // same thread (no concurrent SSL use).
   std::string reason;
+  auto next_ping = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(kClientPingIntervalMs);
   while (running_.load()) {
-    if (!client_->wait_readable(4000)) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_ping) {
       Message ping;
       ping.type = MessageType::Ping;
       if (!client_->send(ping)) {
         reason = client_->last_error();
         break;
       }
+      next_ping = now + std::chrono::milliseconds(kClientPingIntervalMs);
       continue;
     }
+    const int wait_ms = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(next_ping - now)
+            .count()) + 1;
+    if (!client_->wait_readable(wait_ms)) continue;  // time to ping
     Message m;
     try {
       if (!client_->receive(m)) {

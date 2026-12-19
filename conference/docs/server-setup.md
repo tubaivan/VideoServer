@@ -172,6 +172,8 @@ Use absolute paths: the server may be started from another directory.
 | `bind_ip` | all IPv4 addresses | address(es) to listen on, comma-separated, e.g. `10.10.0.5,127.0.0.1` (`--bind-ip` overrides) |
 | `control_port` | 8443 | control port (`--control-port` overrides) |
 | `io_threads` | 0 = number of CPUs | network worker threads |
+| `max_clients` | unlimited | connections beyond this are refused at accept |
+| `client_timeout` | 13 | seconds without any message (clients ping every 4 s) after which the server closes the connection and frees the client's media and room slot; 0 = never, else 5-3600 |
 | `xmpp_domain` | empty = chat off | chat domain, e.g. `conference.lan` |
 | `xmpp_muc_domain` | `rooms.<xmpp_domain>` | chat room domain |
 | `xmpp_port` | 5222 | Prosody port |

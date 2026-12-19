@@ -24,8 +24,12 @@
 #include <glib.h>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <thread>
+
+typedef struct _GstElement GstElement;
 
 namespace conf::media {
 
@@ -44,10 +48,28 @@ class GstRuntime {
   // Post `fn` to the GLib thread without blocking.
   void post(std::function<void()> fn);
 
+  // Stop `pipeline` (state NULL) and drop the caller's reference on a thread
+  // of its own. Stopping waits for every streaming thread of the pipeline;
+  // one that is stuck (e.g. waiting on a peer that stopped answering) must
+  // not stall the GLib thread, which all peers share. A teardown that is still
+  // running after retire_warn() is logged ("[media] teardown of <name> still
+  // running after N s"), again every retire_warn().
+  void retire(GstElement* pipeline);
+
+  // Teardowns started by retire() that have not finished yet.
+  std::size_t retiring() const;
+
+  // Warning threshold for retire() (default 5 s; tests use less).
+  void set_retire_warn(std::chrono::milliseconds warn);
+
   GMainContext* context() const { return context_; }
+
+  struct RetireState;  // shared with the teardown threads
 
  private:
   GMainContext* context_ = nullptr;
+  std::shared_ptr<RetireState> retire_;
+  GSource* watchdog_ = nullptr;
   std::atomic<bool> stop_{false};
   std::thread thread_;
 };
