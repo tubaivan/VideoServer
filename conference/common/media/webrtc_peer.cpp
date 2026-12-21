@@ -175,6 +175,37 @@ void s_on_deep_element_added(GstBin*, GstBin*, GstElement* element,
       free_fingerprints_ref, GConnectFlags(0));
 }
 
+// Log every bus ERROR/WARNING (caps negotiation failures, broken sinks, ...)
+// to stderr so they end up in the client log instead of silently dropping the
+// stream. Runs on the posting thread (streaming), so it only prints.
+GstBusSyncReply s_bus_sync_handler(GstBus*, GstMessage* msg, gpointer) {
+  switch (GST_MESSAGE_TYPE(msg)) {
+    case GST_MESSAGE_ERROR: {
+      GError* err = nullptr;
+      gchar* dbg = nullptr;
+      gst_message_parse_error(msg, &err, &dbg);
+      g_printerr("webrtc_peer: bus ERROR: %s (%s)\n",
+                 err ? err->message : "unknown", dbg ? dbg : "");
+      g_clear_error(&err);
+      g_free(dbg);
+      break;
+    }
+    case GST_MESSAGE_WARNING: {
+      GError* err = nullptr;
+      gchar* dbg = nullptr;
+      gst_message_parse_warning(msg, &err, &dbg);
+      g_printerr("webrtc_peer: bus WARNING: %s (%s)\n",
+                 err ? err->message : "unknown", dbg ? dbg : "");
+      g_clear_error(&err);
+      g_free(dbg);
+      break;
+    }
+    default:
+      break;
+  }
+  return GST_BUS_PASS;
+}
+
 }  // namespace
 
 WebRtcPeer::WebRtcPeer(GstRuntime& rt, GstElement* shared_pipeline)
@@ -827,6 +858,9 @@ void WebRtcPeer::set_on_ice(IceFn fn) {
 void WebRtcPeer::do_init() {
   if (owns_pipeline_) {
     pipeline_ = gst_pipeline_new(nullptr);
+    GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(pipeline_));
+    gst_bus_set_sync_handler(bus, s_bus_sync_handler, nullptr, nullptr);
+    gst_object_unref(bus);
   }
   webrtc_ = gst_element_factory_make("webrtcbin", nullptr);
   gst_bin_add(GST_BIN(pipeline_), webrtc_);
@@ -1116,23 +1150,44 @@ void WebRtcPeer::do_on_audio_pad(GstPad* pad) {
       sink = gst_element_factory_make(audio_playback_factory(), nullptr);
       if (sink) g_object_set(sink, "device", speaker_device_.c_str(), nullptr);
     } else {
+#ifdef _WIN32
+      // wasapi2sink handles the default device directly; autoaudiosink may
+      // select a deprecated/broken sink on Windows.
+      sink = gst_element_factory_make(audio_playback_factory(), nullptr);
+      if (!sink) sink = gst_element_factory_make("autoaudiosink", nullptr);
+#else
       sink = gst_element_factory_make("autoaudiosink", nullptr);
       if (!sink) sink = gst_element_factory_make(audio_playback_factory(), nullptr);
+#endif
     }
     if (sink) {
       gst_bin_add(GST_BIN(pipeline_), sink);
       gst_element_sync_state_with_parent(sink);
 
       // The tee links to this element's "sink" pad (the probe when echo
-      // cancellation is on, otherwise the speaker sink directly).
+      // cancellation is on, otherwise the converter before the sink).
       GstElement* head = sink;
 
+      // The decoded stream is 48 kHz S16LE mono; convert to the sink's
+      // preferred format (a WASAPI sink mixes to stereo/float and does not
+      // take the mono stream, so without this the caps negotiation fails and
+      // nothing plays). PulseAudio accepts the mono stream directly.
+      if (GstElement* pconv = gst_element_factory_make("audioconvert", nullptr)) {
+        if (GstElement* presample = gst_element_factory_make("audioresample", nullptr)) {
+          gst_bin_add_many(GST_BIN(pipeline_), pconv, presample, nullptr);
+          gst_element_link_many(pconv, presample, sink, nullptr);
+          gst_element_sync_state_with_parent(pconv);
+          gst_element_sync_state_with_parent(presample);
+          head = pconv;
+        }
+      }
+
       if (echo_cancel_enabled_ && echo_probe_) {
-        // Link the pre-created probe into the playback path (probe.src -> sink).
+        // Link the pre-created probe into the playback path (probe.src -> conv).
         GstPad* psrc = gst_element_get_static_pad(echo_probe_, "src");
-        GstPad* ssink = gst_element_get_static_pad(sink, "sink");
-        gst_pad_link(psrc, ssink);
-        gst_object_unref(ssink);
+        GstPad* hsink = gst_element_get_static_pad(head, "sink");
+        gst_pad_link(psrc, hsink);
+        gst_object_unref(hsink);
         gst_object_unref(psrc);
         head = echo_probe_;
       }

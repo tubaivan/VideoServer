@@ -1,0 +1,78 @@
+[2026-12-19 22:11:06.513] devices: 2 microphones, 3 speakers, 1 cameras
+[2026-12-19 22:11:10.278] connecting to 10.10.0.5:8443 as 'Bobo'
+[2026-12-19 22:11:10.391] connected (TLS established)
+[2026-12-19 22:11:10.409] chat: conference.lan at 10.10.0.5:5222
+[2026-12-19 22:11:10.630] chat: connected
+[2026-12-19 22:11:15.638] chat: joined #general as 'Bobo'
+[2026-12-19 22:11:15.638] chat: in #general: Bobo, Туба
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:11:57.522] camera: mf:\\?\usb#vid_04f2&pid_b76f&mi_00#7&330c68f9&0&0000#{e5323777-f976-4f5b-9b55-b94699c46e44}\global
+[2026-12-19 22:12:29.316] server error: {"reason":"already in room"}
+[2026-12-19 22:12:35.560] camera: off
+[2026-12-19 22:12:50.111] chat: joined #echo-test as 'Bobo'
+[2026-12-19 22:12:50.112] chat: in #echo-test: Bobo
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:13:00.953] chat: in #echo-test: Bobo, Туба
+[2026-12-19 22:13:05.397] chat: joined #general as 'Bobo'
+[2026-12-19 22:13:05.397] chat: in #general: Bobo
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:13:23.332] chat: in #general: Bobo, Туба
+[2026-12-19 22:14:16.200] chat: in #general: Bobo
+[2026-12-19 22:14:20.556] chat: in #general: Bobo, Туба
+[2026-12-19 22:14:24.751] chat: joined #echo-test as 'Bobo'
+[2026-12-19 22:14:24.751] chat: in #echo-test: Bobo
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:14:51.244] chat: joined #general as 'Bobo'
+[2026-12-19 22:14:51.244] chat: in #general: Bobo, Туба
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+webrtc_peer: first decoded frame on video channel 1 (1280x720)
+[2026-12-19 22:15:04.109] screen sharing: granted, capturing 'screen'
+[2026-12-19 22:17:25.560] chat: joined #echo-test as 'Bobo'
+[2026-12-19 22:17:25.560] chat: in #echo-test: Bobo
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:18:00.319] chat: joined #general as 'Bobo'
+[2026-12-19 22:18:00.319] chat: in #general: Bobo, Туба
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:18:45.890] chat: in #general: Туба
+[2026-12-19 22:18:45.890] chat: in #general: Бобо, Туба
+[2026-12-19 22:18:47.936] chat: in #general: Бобо, Туба
+[2026-12-19 22:44:07.971] chat: in #general: Бобо
+[2026-12-19 22:44:11.090] chat: in #general: Бобо, Туба
+[2026-12-19 22:48:29.507] chat: joined #general as 'Бобо'
+[2026-12-19 22:48:29.508] chat: in #general: Бобо
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+[dtls] client DTLSv1.2 DHE-RSA-AES256-GCM-SHA384 DH/4096 peer-cert RSA/4096
+webrtc_peer: incoming video src_1: transceiver m-line 1, pt 97 -> channel 1
+[2026-12-19 22:48:32.420] chat: in #general: Бобо, Туба
+[2026-12-19 22:49:21.896] camera: mf:\\?\usb#vid_04f2&pid_b76f&mi_00#7&330c68f9&0&0000#{e5323777-f976-4f5b-9b55-b94699c46e44}\global
+[2026-12-19 22:50:03.947] camera: off
