@@ -50,6 +50,13 @@ void shutdown_socket(int fd);
 // so, 0 on timeout, <0 on error (EINTR included).
 int wait_readable(int fd, int timeout_ms);
 
+// Wait until `fd` is writable (used to wait out a non-blocking connect()).
+// Returns >0 if so, 0 on timeout, <0 on error.
+int wait_writable(int fd, int timeout_ms);
+
+// Put the socket into non-blocking (true) or blocking (false) mode.
+void set_nonblocking(int fd, bool on);
+
 // The last socket error of this thread (errno / WSAGetLastError()), and
 // whether it means a receive/send timeout (SO_RCVTIMEO / SO_SNDTIMEO).
 int last_socket_error();

@@ -21,9 +21,31 @@
 #include <sys/time.h>
 #endif
 
+#include <cerrno>
 #include <stdexcept>
 
 namespace conf::net {
+
+// Connect timeout: an unreachable server (VPN down, dropped route) must fail
+// in seconds so an auto-reconnecting client can back off and retry, instead of
+// hanging in the OS's minutes-long TCP connect timeout.
+constexpr int kConnectTimeoutMs = 5000;
+
+namespace {
+// The pending connect() result (SO_ERROR): 0 = connected, otherwise the error.
+int connect_so_error(int fd) {
+  int err = 0;
+#ifdef _WIN32
+  int len = sizeof(err);
+  ::getsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_ERROR,
+               reinterpret_cast<char*>(&err), &len);
+#else
+  socklen_t len = sizeof(err);
+  ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+#endif
+  return err;
+}
+}  // namespace
 
 std::string sockaddr_to_ip(const sockaddr* sa) {
   char buf[INET6_ADDRSTRLEN] = {0};
@@ -106,7 +128,25 @@ int tcp_connect(const std::string& server_ip, std::uint16_t port,
       }
     }
 
-    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+    // Non-blocking connect with a timeout, so an unreachable server (VPN down,
+    // dropped route) fails in seconds rather than the OS's minutes-long default.
+    set_nonblocking(fd, true);
+    const int cr = connect(fd, ai->ai_addr, ai->ai_addrlen);
+    if (cr == 0) {  // connected immediately (e.g. loopback)
+      set_nonblocking(fd, false);
+      freeaddrinfo(res);
+      return fd;
+    }
+    const int err = last_socket_error();
+    const bool in_progress =
+#ifdef _WIN32
+        err == WSAEINPROGRESS || err == WSAEWOULDBLOCK;
+#else
+        err == EINPROGRESS;
+#endif
+    if (in_progress && wait_writable(fd, kConnectTimeoutMs) > 0 &&
+        connect_so_error(fd) == 0) {
+      set_nonblocking(fd, false);
       freeaddrinfo(res);
       return fd;
     }

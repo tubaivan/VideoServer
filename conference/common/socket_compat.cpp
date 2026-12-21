@@ -26,6 +26,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
 #endif
 
 #include <stdexcept>
@@ -73,6 +74,29 @@ int wait_readable(int fd, int timeout_ms) {
 #else
   pollfd p{fd, POLLIN, 0};
   return ::poll(&p, 1, timeout_ms);
+#endif
+}
+
+int wait_writable(int fd, int timeout_ms) {
+#ifdef _WIN32
+  WSAPOLLFD p{};
+  p.fd = static_cast<SOCKET>(fd);
+  p.events = POLLWRNORM;
+  return ::WSAPoll(&p, 1, timeout_ms);
+#else
+  pollfd p{fd, POLLOUT, 0};
+  return ::poll(&p, 1, timeout_ms);
+#endif
+}
+
+void set_nonblocking(int fd, bool on) {
+#ifdef _WIN32
+  u_long mode = on ? 1UL : 0UL;
+  ::ioctlsocket(static_cast<SOCKET>(fd), FIONBIO, &mode);
+#else
+  const int flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags < 0) return;
+  ::fcntl(fd, F_SETFL, on ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK));
 #endif
 }
 

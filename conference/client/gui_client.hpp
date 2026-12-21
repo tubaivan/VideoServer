@@ -39,6 +39,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 class QLabel;
@@ -60,8 +61,17 @@ class ClientController : public QObject {
   explicit ClientController(conf::ClientConfig cfg, QObject* parent = nullptr);
   ~ClientController() override;
 
-  // Begin connect + receive on the worker thread. Safe to call once.
+  // Begin connect + receive on the worker thread. Safe to call once. Once
+  // started the controller keeps (re)connecting until disconnect() is called:
+  // a dropped or unreachable server is retried with exponential backoff.
   void start();
+
+  // Stop the connection and disable auto-reconnect. Safe from any thread; the
+  // worker thread notices, closes the socket and exits (emitting disconnected()).
+  void disconnect();
+
+  // True while the controller is connected or trying to (re)connect.
+  bool running() const { return running_.load(); }
 
   // Enumerate audio capture/playback devices (GstDeviceMonitor) and emit
   // devicesEnumerated / camerasEnumerated (asynchronously, on the main thread).
@@ -109,6 +119,8 @@ class ClientController : public QObject {
   void statusChanged(const QString& status);
   void connected();
   void connectionFailed(const QString& reason);
+  // A connection dropped and the controller is about to retry (auto-reconnect).
+  void reconnecting();
   void disconnected(const QString& reason);
   void roomsReceived(const QStringList& rooms);
   void participantSnapshot(const QString& room, const QVariantList& participants);
@@ -145,6 +157,12 @@ class ClientController : public QObject {
   void run();  // worker thread: connect, hello, media, then the receive loop
   void handle(const conf::Message& msg);
   void startChat(const conf::Message& welcome);
+  // Rejoin the room we were in and re-request the presenter lease after a
+  // reconnect (both are per-connection on the server and lost on drop).
+  void restore_session();
+  // Sleep in small steps, stopping early if disconnect() is called. Returns
+  // false when stopped.
+  bool wait_backoff(int ms);
 
   conf::ClientConfig cfg_;
   std::unique_ptr<conf::ConferenceClient> client_;
@@ -155,7 +173,10 @@ class ClientController : public QObject {
   conf::ChatClient chat_;
   std::atomic<bool> sharing_{false};       // we hold the lease, screen on
   std::atomic<bool> share_pending_{false}; // screen.request sent
+  std::atomic<bool> reshare_{false};       // re-request the lease after reconnect
   std::atomic<bool> camera_on_{false};
+  std::mutex room_mutex_;
+  std::string last_room_;  // room to rejoin after a reconnect (room_mutex_)
 };
 
 // Shows the latest video frame, scaled to fit with the aspect ratio kept.

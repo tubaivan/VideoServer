@@ -48,6 +48,7 @@
 
 #include <chrono>
 #include <thread>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -63,6 +64,11 @@ using conf::MessageType;
 using conf::kClientPingIntervalMs;
 
 namespace {
+
+// Auto-reconnect backoff: start at 1 s and double up to 30 s. Reset after a
+// successful connect.
+constexpr int kReconnectInitialMs = 1000;
+constexpr int kReconnectMaxMs = 30000;
 
 struct DeviceInfo {
   std::string name;     // device identifier: PulseAudio name (Linux) or
@@ -244,8 +250,17 @@ void ClientController::start() {
   worker_ = std::thread([this] { run(); });
 }
 
+void ClientController::disconnect() {
+  running_.store(false);
+  if (client_) client_->shutdown();  // unblocks a pending receive/read
+}
+
 void ClientController::joinRoom(const QString& room) {
   if (!room.isEmpty()) {
+    {
+      std::lock_guard<std::mutex> lk(room_mutex_);
+      last_room_ = room.toStdString();  // rejoin it after a reconnect
+    }
     Message m;
     m.type = MessageType::RoomJoin;
     m.payload = {{"room", room.toStdString()}};
@@ -255,11 +270,16 @@ void ClientController::joinRoom(const QString& room) {
 }
 
 void ClientController::leaveRoom() {
+  {
+    std::lock_guard<std::mutex> lk(room_mutex_);
+    last_room_.clear();
+  }
   if (sharing_.exchange(false)) {  // the server drops the lease on leave
     client_->set_screen_source("");
     emit screenShareState(false);
   }
   share_pending_.store(false);
+  reshare_.store(false);
   Message m;
   m.type = MessageType::RoomLeave;
   client_->send(m);
@@ -310,6 +330,7 @@ void ClientController::stopCamera() {
 
 void ClientController::stopScreenShare() {
   share_pending_.store(false);
+  reshare_.store(false);  // an explicit stop must not reshare after a reconnect
   if (!sharing_.exchange(false)) return;
   client_->set_screen_source("");
   Message m;
@@ -540,84 +561,141 @@ long long secs_since(std::chrono::steady_clock::time_point t) {
 void ClientController::run() {
   clog("connecting to " + cfg_.server_vpn_ip + ":" +
        std::to_string(cfg_.control_port) + " as '" + name_ + "'");
-  try {
-    client_->connect();
-  } catch (const std::exception& e) {
-    clog(std::string("connect failed: ") + e.what());
-    running_.store(false);  // allow another attempt
-    emit connectionFailed(QString::fromStdString(e.what()));
-    return;
-  }
-  clog("connected (TLS established)");
-  last_muted_.store(-1);  // new session: the server starts unmuted
-  if (camera_on_.load()) {  // new session: the server starts camera-off
-    Message cam;
-    cam.type = MessageType::MediaState;
-    cam.payload = {{"camera", true}};
-    client_->send(cam);
-  }
-  emit connected();
-  const auto connected_at = std::chrono::steady_clock::now();
-  auto last_rx = connected_at;
-
-  Message hello;
-  hello.type = MessageType::Hello;
-  hello.payload = {{"name", name_}};
-  client_->send(hello);
-
-  // Media: real microphone capture + speaker playback.
-  client_->start_real_audio();
-
-  refreshRooms();
-
-  // Keepalive: a ping every kClientPingIntervalMs, whatever arrives: the
-  // server closes a connection that sent nothing for client_timeout (three
-  // missed pings), and our socket has a 10 s read timeout. Pings go from this
-  // same thread (no concurrent SSL use).
-  std::string reason;
-  auto next_ping = std::chrono::steady_clock::now() +
-                   std::chrono::milliseconds(kClientPingIntervalMs);
+  int backoff_ms = kReconnectInitialMs;
   while (running_.load()) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= next_ping) {
-      Message ping;
-      ping.type = MessageType::Ping;
-      if (!client_->send(ping)) {
-        reason = client_->last_error();
-        break;
-      }
-      next_ping = now + std::chrono::milliseconds(kClientPingIntervalMs);
+    // --- Connect (retry on failure with backoff) ---
+    bool connect_ok = false;
+    try {
+      client_->connect();
+      connect_ok = true;
+    } catch (const std::exception& e) {
+      clog(std::string("connect failed: ") + e.what());
+      emit connectionFailed(QString::fromStdString(e.what()));
+    }
+    if (!connect_ok) {
+      if (!wait_backoff(backoff_ms)) break;
+      backoff_ms = std::min(backoff_ms * 2, kReconnectMaxMs);
       continue;
     }
-    const int wait_ms = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(next_ping - now)
-            .count()) + 1;
-    if (!client_->wait_readable(wait_ms)) continue;  // time to ping
-    Message m;
-    try {
-      if (!client_->receive(m)) {
-        reason = client_->last_error();
+    if (!running_.load()) break;  // disconnect() during connect
+    backoff_ms = kReconnectInitialMs;  // a successful connect resets the timer
+
+    clog("connected (TLS established)");
+    last_muted_.store(-1);  // new session: the server starts unmuted
+    if (camera_on_.load()) {  // new session: the server starts camera-off
+      Message cam;
+      cam.type = MessageType::MediaState;
+      cam.payload = {{"camera", true}};
+      client_->send(cam);
+    }
+    emit connected();
+    const auto connected_at = std::chrono::steady_clock::now();
+    auto last_rx = connected_at;
+
+    Message hello;
+    hello.type = MessageType::Hello;
+    hello.payload = {{"name", name_}};
+    client_->send(hello);
+
+    // Media: real microphone capture + speaker playback.
+    client_->start_real_audio();
+
+    refreshRooms();
+    restore_session();  // rejoin the previous room / re-request the lease
+
+    // Keepalive: a ping every kClientPingIntervalMs, whatever arrives: the
+    // server closes a connection that sent nothing for client_timeout (three
+    // missed pings), and our socket has a 10 s read timeout. Pings go from this
+    // same thread (no concurrent SSL use).
+    std::string reason;
+    auto next_ping = std::chrono::steady_clock::now() +
+                     std::chrono::milliseconds(kClientPingIntervalMs);
+    while (running_.load()) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= next_ping) {
+        Message ping;
+        ping.type = MessageType::Ping;
+        if (!client_->send(ping)) {
+          reason = client_->last_error();
+          break;
+        }
+        next_ping = now + std::chrono::milliseconds(kClientPingIntervalMs);
+        continue;
+      }
+      const int wait_ms = static_cast<int>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(next_ping - now)
+              .count()) + 1;
+      if (!client_->wait_readable(wait_ms)) continue;  // time to ping
+      Message m;
+      try {
+        if (!client_->receive(m)) {
+          reason = client_->last_error();
+          break;
+        }
+      } catch (const std::exception& e) {
+        reason = std::string("bad message from server: ") + e.what();
         break;
       }
-    } catch (const std::exception& e) {
-      reason = std::string("bad message from server: ") + e.what();
+      last_rx = std::chrono::steady_clock::now();
+      handle(m);
+    }
+    if (!running_.load()) reason = "closed by this client";
+    clog("disconnected: " + reason + "; connected " +
+         std::to_string(secs_since(connected_at)) + " s, last message from "
+         "server " + std::to_string(secs_since(last_rx)) + " s ago");
+    chat_.stop();  // restarted by the next welcome
+    const bool was_sharing = sharing_.exchange(false);
+    if (was_sharing) {
+      client_->set_screen_source("");
+      emit screenShareState(false);
+    }
+    share_pending_.store(false);
+
+    if (!running_.load()) {  // user stopped: do not reconnect
+      emit disconnected(QString::fromStdString(reason));
       break;
     }
-    last_rx = std::chrono::steady_clock::now();
-    handle(m);
+    // The connection dropped on its own: re-request the presenter lease after
+    // the reconnect (the server released it when we vanished).
+    reshare_.store(was_sharing);
+    emit reconnecting();
+    if (!wait_backoff(backoff_ms)) {
+      emit disconnected("closed by this client");
+      break;
+    }
+    backoff_ms = std::min(backoff_ms * 2, kReconnectMaxMs);
   }
-  if (!running_.load()) reason = "closed by this client";
-  clog("disconnected: " + reason + "; connected " +
-       std::to_string(secs_since(connected_at)) + " s, last message from "
-       "server " + std::to_string(secs_since(last_rx)) + " s ago");
-  chat_.stop();  // restarted by the next welcome
-  if (sharing_.exchange(false)) {
-    client_->set_screen_source("");
-    emit screenShareState(false);
+  running_.store(false);
+}
+
+void ClientController::restore_session() {
+  // Room membership is per connection: a reconnect starts outside any room.
+  std::string room;
+  {
+    std::lock_guard<std::mutex> lk(room_mutex_);
+    room = last_room_;
   }
-  share_pending_.store(false);
-  running_.store(false);  // allow a later reconnect
-  emit disconnected(QString::fromStdString(reason));
+  if (!room.empty()) {
+    clog("rejoining room '" + room + "'");
+    Message m;
+    m.type = MessageType::RoomJoin;
+    m.payload = {{"room", room}};
+    client_->send(m);
+    chat_.join_room(room);
+  }
+  if (reshare_.exchange(false)) {
+    clog("re-requesting the presenter lease");
+    share_pending_.store(true);
+    Message m;
+    m.type = MessageType::ScreenRequest;
+    client_->send(m);
+  }
+}
+
+bool ClientController::wait_backoff(int ms) {
+  for (int waited = 0; waited < ms && running_.load(); waited += 100)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  return running_.load();
 }
 
 void ClientController::handle(const Message& msg) {
@@ -852,8 +930,10 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
   connect(mute_check_, &QCheckBox::toggled, this, &MainWindow::onMute);
   connect(ptt_mode_check_, &QCheckBox::toggled, this, [this] { updateMute(); });
   // A new connection starts unmuted on the server: send the current state.
-  connect(&controller_, &ClientController::connected, this,
-          [this] { updateMute(); });
+  connect(&controller_, &ClientController::connected, this, [this] {
+    updateMute();
+    connect_button_->setText("Disconnect");
+  });
   connect(talk_button_, &QPushButton::pressed, this, &MainWindow::onTalkPressed);
   connect(talk_button_, &QPushButton::released, this, &MainWindow::onTalkReleased);
 
@@ -896,13 +976,20 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
           [this](const QString& s) { status_label_->setText(s); });
   connect(&controller_, &ClientController::connectionFailed, this,
           [this](const QString& r) {
-            status_label_->setText("Connect failed: " + r);
-            connect_button_->setEnabled(true);
+            status_label_->setText("Connect failed: " + r +
+                                   " (retrying…)");
+            connect_button_->setText("Disconnect");
+          });
+  connect(&controller_, &ClientController::reconnecting, this,
+          [this] {
+            status_label_->setText("Reconnecting…");
+            video_->clear();
+            presenter_label_->setText("Nobody is sharing");
           });
   connect(&controller_, &ClientController::disconnected, this,
           [this](const QString& reason) {
             status_label_->setText("Disconnected: " + reason);
-            connect_button_->setEnabled(true);  // allow reconnect
+            connect_button_->setText("Connect");
             video_->clear();
             presenter_label_->setText("Nobody is sharing");
           });
@@ -967,8 +1054,12 @@ MainWindow::MainWindow(ClientController& controller, QWidget* parent)
 MainWindow::~MainWindow() = default;
 
 void MainWindow::onConnect() {
-  connect_button_->setEnabled(false);
-  controller_.start();
+  if (controller_.running()) {
+    controller_.disconnect();
+  } else {
+    controller_.start();
+    connect_button_->setText("Disconnect");
+  }
 }
 
 void MainWindow::onJoin() {
