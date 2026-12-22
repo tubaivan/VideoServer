@@ -172,8 +172,12 @@ RoomCompositor::Camera* RoomCompositor::find_camera_locked(const std::string& id
 }
 
 void RoomCompositor::add_camera(const std::string& id, const std::string& name) {
-  std::lock_guard<std::mutex> lk(mutex_);
-  if (find_camera_locked(id)) return;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (find_camera_locked(id)) return;
+  }
+  // Build and start the branch without the lock (see remove_camera: GStreamer
+  // calls that may wait for streaming threads must not hold mutex_).
   Camera c;
   c.id = id;
   GstElement* src = gst_element_factory_make("appsrc", nullptr);
@@ -215,8 +219,15 @@ void RoomCompositor::add_camera(const std::string& id, const std::string& name) 
   g_object_set(c.pad, "alpha", 0.0, "zorder", 2u, nullptr);
   c.src = GST_ELEMENT(gst_object_ref(src));
   for (GstElement* e : c.branch) gst_element_sync_state_with_parent(e);
-  cameras_.push_back(std::move(c));
-  relayout_locked();
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!find_camera_locked(id)) {
+      cameras_.push_back(std::move(c));
+      relayout_locked();
+      return;
+    }
+  }
+  remove_branch(c);  // added meanwhile by another call: drop this one
 }
 
 void RoomCompositor::remove_branch(Camera& c) {
@@ -238,14 +249,24 @@ void RoomCompositor::remove_branch(Camera& c) {
 }
 
 void RoomCompositor::remove_camera(const std::string& id) {
-  std::lock_guard<std::mutex> lk(mutex_);
-  for (auto it = cameras_.begin(); it != cameras_.end(); ++it) {
-    if (it->id != id) continue;
-    remove_branch(*it);
+  // Take the camera out under the lock, stop its branch without it.
+  // Stopping waits for the branch's streaming thread, which may be blocked in
+  // the compositor's sink pad until the aggregator takes its buffer; the
+  // aggregator's thread ends in on_encoded, which needs mutex_. Holding the
+  // lock here deadlocked the room (tests/test_compositor_camera_teardown).
+  Camera gone;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    auto it = std::find_if(cameras_.begin(), cameras_.end(),
+                           [&](const Camera& c) { return c.id == id; });
+    if (it == cameras_.end()) return;
+    gone = std::move(*it);
     cameras_.erase(it);
     relayout_locked();
-    return;
   }
+  // on_camera_frame no longer finds it; a push already in flight holds its
+  // own reference to the appsrc and gets FLUSHING.
+  remove_branch(gone);
 }
 
 void RoomCompositor::set_camera_on(const std::string& id, bool on) {

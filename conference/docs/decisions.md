@@ -870,3 +870,26 @@ the client.
     `weak_from_this()` is empty, now get a shared `SignalCtx` (mutex + raw
     pointer) that the destructor clears. So a running handler either finishes
     first or sees nullptr.
+
+## Room compositor: no GStreamer teardown under its lock — 2026-12-22
+
+Seen on 10.10.0.5. A participant with the camera on switched rooms, and the
+connection never got its new media: there was no `create_media` after
+`room.join`, and the old peer's audio kept arriving. The room view froze
+for everyone. The cycle:
+
+1. `remove_camera` held the compositor's `mutex_` while it set the camera
+   branch to NULL.
+2. That waits for the branch's streaming thread, which was blocked in the
+   `compositor` sink pad until the aggregator took its buffer.
+3. The aggregator's thread encodes and ends in `on_encoded`, which waited for
+   `mutex_`.
+
+Now the lock only covers the camera list. `remove_camera` takes the camera
+out and relayouts under it, then stops the branch without it. `add_camera`
+builds and starts the branch without it.
+
+Rule: no GStreamer call that can wait for a streaming thread (state changes,
+pad release, `gst_bin_remove`) while holding a lock that a streaming-thread
+callback also takes. `tests/test_compositor_camera_teardown` removes cameras
+while their frames stream: it deadlocked 3 of 3 runs before the fix.

@@ -87,6 +87,9 @@ target_link_libraries(test_room_compositor PRIVATE conference-common)
 add_executable(test_gst_retire test_gst_retire.cpp)
 target_link_libraries(test_gst_retire PRIVATE conference-common)
 
+add_executable(test_compositor_camera_teardown test_compositor_camera_teardown.cpp)
+target_link_libraries(test_compositor_camera_teardown PRIVATE conference-common)
+
 add_executable(test_compositor_stalled_viewer test_compositor_stalled_viewer.cpp)
 target_link_libraries(test_compositor_stalled_viewer PRIVATE conference-common)
 
@@ -194,6 +197,8 @@ add_test(NAME video_channels COMMAND test_video_channels)
 add_test(NAME room_compositor COMMAND test_room_compositor)
 add_test(NAME gst_retire COMMAND test_gst_retire)
 set_tests_properties(gst_retire PROPERTIES TIMEOUT 60)
+add_test(NAME compositor_camera_teardown COMMAND test_compositor_camera_teardown)
+set_tests_properties(compositor_camera_teardown PROPERTIES TIMEOUT 90)
 add_test(NAME compositor_stalled_viewer COMMAND test_compositor_stalled_viewer)
 set_tests_properties(compositor_stalled_viewer PROPERTIES TIMEOUT 60)
 add_test(NAME screen_share COMMAND test_screen_share)

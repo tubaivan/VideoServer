@@ -98,7 +98,7 @@ class RoomCompositor {
   };
   Camera* find_camera_locked(const std::string& id);
   void relayout_locked();             // caller holds mutex_
-  void remove_branch(Camera& c);
+  void remove_branch(Camera& c);      // caller must NOT hold mutex_
 
   GstElement* pipeline_ = nullptr;
   GstElement* screen_src_ = nullptr;   // appsrc for the presenter's frames
