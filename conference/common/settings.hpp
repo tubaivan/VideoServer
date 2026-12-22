@@ -36,6 +36,8 @@ namespace conf {
 struct ServerSettings {
   std::string bind_ip;           // empty = unset
   std::uint16_t control_port = kDefaultControlPort;
+  // WebSocket endpoint for the web client (WSS, token auth). 0 = disabled.
+  std::uint16_t web_port = 0;
   std::size_t io_threads = 0;    // 0 = auto (hardware concurrency)
   std::size_t max_clients = 0;   // 0 = unset
   // Close a connection that sent nothing (not even a ping) for this long;
@@ -69,6 +71,8 @@ struct CliOptions {
   std::string bind_ip;
   bool has_control_port = false;
   std::uint16_t control_port = 0;
+  bool has_web_port = false;
+  std::uint16_t web_port = 0;
   bool has_io_threads = false;
   std::size_t io_threads = 0;
   std::string cert_path;

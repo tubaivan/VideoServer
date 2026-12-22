@@ -18,7 +18,9 @@
 #include "server.hpp"
 
 #include "async_tls.hpp"
+#include "logging.hpp"
 #include "message.hpp"
+#include "session.hpp"
 #include "validation.hpp"
 #include "version.hpp"
 #include "media/webrtc_peer.hpp"
@@ -35,12 +37,17 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
 
+#include <boost/beast/core.hpp>
+#include <boost/beast/ssl.hpp>
+#include <boost/beast/websocket.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -71,41 +78,6 @@ std::string now_ms() {
           .count());
 }
 
-void log(const std::string& msg) {
-  if (!g_verbose.load(std::memory_order_relaxed)) return;
-  std::fprintf(stderr, "[%s] %s\n", now_ms().c_str(), msg.c_str());
-}
-
-// Push a 20 ms silence buffer into an appsrc. The mix-minus send appsrc is
-// passive (unlike audiotestsrc), so it needs data flowing to emit caps and make
-// the webrtcbin create a transceiver + fire on-negotiation-needed.
-void push_silence(GstElement* appsrc) {
-  constexpr int samples = 48000 * 20 / 1000;
-  GstBuffer* buf = gst_buffer_new_allocate(nullptr, samples * 2, nullptr);
-  GstMapInfo map;
-  if (gst_buffer_map(buf, &map, GST_MAP_WRITE)) {
-    std::memset(map.data, 0, map.size);
-    gst_buffer_unmap(buf, &map);
-  }
-  gst_app_src_push_buffer(GST_APP_SRC(appsrc), buf);
-}
-
-// RMS of a decoded S16LE mono frame (0..1), for the speaking indicator.
-double sample_rms(GstSample* sample) {
-  GstBuffer* b = gst_sample_get_buffer(sample);
-  GstMapInfo m;
-  if (!gst_buffer_map(b, &m, GST_MAP_READ)) return 0.0;
-  const gint16* pcm = reinterpret_cast<const gint16*>(m.data);
-  int n = static_cast<int>(m.size / 2);
-  double sum = 0.0;
-  for (int i = 0; i < n; ++i) {
-    double v = pcm[i] / 32768.0;
-    sum += v * v;
-  }
-  gst_buffer_unmap(b, &m);
-  return n > 0 ? std::sqrt(sum / n) : 0.0;
-}
-
 // Keepalive watchdog state of one connection (see idle_watchdog). Used only
 // on the connection's strand.
 struct IdleState {
@@ -116,11 +88,11 @@ struct IdleState {
   bool done = false;
 };
 
-// Closes `conn` when nothing arrived for `timeout`: a client that vanished
-// without closing (power off, VPN or Wi-Fi gone) must not keep its session,
-// media peer and room slot until TCP gives up (minutes to hours). Clients
-// ping every kClientPingIntervalMs.
-boost::asio::awaitable<void> idle_watchdog(std::shared_ptr<AsyncSsl> conn,
+// Closes the connection (via `close`) when nothing arrived for `timeout`: a
+// client that vanished without closing (power off, VPN or Wi-Fi gone) must not
+// keep its session, media peer and room slot until TCP gives up (minutes to
+// hours). Clients ping every kClientPingIntervalMs.
+boost::asio::awaitable<void> idle_watchdog(std::function<void()> close,
                                            std::shared_ptr<IdleState> st,
                                            std::chrono::seconds timeout) {
   for (;;) {
@@ -131,7 +103,7 @@ boost::asio::awaitable<void> idle_watchdog(std::shared_ptr<AsyncSsl> conn,
     if (ec || st->done) co_return;
     if (std::chrono::steady_clock::now() - st->last_rx >= timeout) {
       st->timed_out = true;
-      conn->close();  // the reader's pending read fails: normal disconnect
+      close();  // the reader's pending read fails: normal disconnect
       co_return;
     }
   }
@@ -192,7 +164,52 @@ boost::asio::awaitable<void> writer(std::shared_ptr<AsyncSsl> conn,
   }
 }
 
+// A WebSocket (web client) connection: the TLS context (owning an extra
+// reference to the server's SSL_CTX) and the Beast stream. Kept together so the
+// context outlives the stream; shared by the reader and writer coroutines.
+struct WsConn {
+  boost::asio::ssl::context ctx;
+  boost::beast::websocket::stream<
+      boost::beast::ssl_stream<boost::asio::ip::tcp::socket>> ws;
+  WsConn(boost::asio::ip::tcp::socket socket, SSL_CTX* raw)
+      : ctx([raw] {
+          SSL_CTX_up_ref(raw);
+          return raw;
+        }()),
+        ws(std::move(socket), ctx) {}
+};
+
+// Drain the write queue into a WebSocket stream (same strand as the reader).
+boost::asio::awaitable<void> ws_writer(std::shared_ptr<WsConn> conn,
+                                       std::shared_ptr<WriteQueue> q,
+                                       std::string peer) {
+  for (;;) {
+    std::string msg;
+    while (q->pop(msg)) {
+      boost::system::error_code ec;
+      co_await conn->ws.async_write(
+          boost::asio::buffer(msg),
+          boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+      if (ec) {
+        if (!q->is_closed())
+          log("web write to " + peer + " failed: " + ec.message());
+        co_return;
+      }
+    }
+    if (q->is_closed()) co_return;
+    q->timer.expires_after(std::chrono::milliseconds(5));
+    boost::system::error_code ec;
+    co_await q->timer.async_wait(
+        boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  }
+}
+
 }  // namespace
+
+void log(const std::string& msg) {
+  if (!g_verbose.load(std::memory_order_relaxed)) return;
+  std::fprintf(stderr, "[%s] %s\n", now_ms().c_str(), msg.c_str());
+}
 
 void set_server_verbose(bool on) { g_verbose.store(on); }
 
@@ -250,14 +267,44 @@ void ConferenceServer::start() {
   }
   port_ = port;
 
+  // WebSocket endpoint (web client), on a separate port, if enabled.
+  if (settings_.web_port != 0) {
+    web_ssl_ctx_ = make_web_ssl_context(settings_.cert_path, settings_.key_path);
+    std::uint16_t wport = settings_.web_port;
+    for (const auto& ip : ips) {
+      boost::asio::ip::tcp::endpoint ep(boost::asio::ip::make_address(ip),
+                                        wport);
+      auto acc = std::make_unique<boost::asio::ip::tcp::acceptor>(pool_.io());
+      acc->open(ep.protocol());
+      acc->set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
+      boost::system::error_code ec;
+      acc->bind(ep, ec);
+      if (ec)
+        throw std::runtime_error("cannot listen (web) on " + ip + ":" +
+                                 std::to_string(wport) + ": " + ec.message());
+      acc->listen();
+      wport = acc->local_endpoint().port();
+      web_acceptors_.push_back(std::move(acc));
+    }
+  }
+
   running_ = true;
   for (auto& acc : acceptors_)
     boost::asio::co_spawn(pool_.io(), accept_loop(*acc), boost::asio::detached);
+  for (auto& acc : web_acceptors_)
+    boost::asio::co_spawn(pool_.io(), accept_ws_loop(*acc),
+                          boost::asio::detached);
 }
 
 void ConferenceServer::stop() {
   running_.store(false);
   for (auto& acc : acceptors_) {
+    if (acc->is_open()) {
+      boost::system::error_code ec;
+      acc->close(ec);
+    }
+  }
+  for (auto& acc : web_acceptors_) {
     if (acc->is_open()) {
       boost::system::error_code ec;
       acc->close(ec);
@@ -382,6 +429,50 @@ std::optional<int> ConferenceServer::authorize_peer(
   return id;
 }
 
+std::optional<int> ConferenceServer::authorize_token(const std::string& ip,
+                                                     const std::string& token,
+                                                     std::string& why) {
+  if (token.empty()) {
+    why = "no token";
+    return std::nullopt;
+  }
+  std::lock_guard<std::mutex> lk(db_mutex_);
+  Statement st(*db_,
+               "SELECT client_id FROM web_tokens "
+               "WHERE token = ?1 AND expires_at >= strftime('%s','now');");
+  st.bind(1, token);
+  if (!st.step()) {
+    why = "unknown or expired token";
+    return std::nullopt;
+  }
+  const int id = st.column_int(0);
+  Statement c(*db_, "SELECT network, enabled FROM clients WHERE id = ?1;");
+  c.bind(1, id);
+  if (!c.step()) {
+    why = "token refers to a missing client";
+    return std::nullopt;
+  }
+  const std::string name = "client " + std::to_string(id);
+  std::vector<IpNetwork> nets;
+  std::string net_err;
+  if (!parse_network_list(c.column_text(0), nets, net_err)) {
+    why = name + " has an invalid network in the database (" + net_err + ")";
+    return std::nullopt;
+  }
+  bool inside = false;
+  for (const auto& net : nets) inside = inside || ip_in_network(ip, net);
+  if (!inside) {
+    why = name + " not allowed from this address (networks " +
+          format_network_list(nets) + ")";
+    return std::nullopt;
+  }
+  if (c.column_int(1) != 1) {
+    why = name + " is disabled";
+    return std::nullopt;
+  }
+  return id;
+}
+
 boost::asio::awaitable<void> ConferenceServer::handle_connection(
     boost::asio::ip::tcp::socket socket, std::string peer_ip) {
   // Balance the increment in accept_loop on every exit path, including the
@@ -446,118 +537,18 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   if (settings_.client_timeout != 0)
     boost::asio::co_spawn(
         strand,
-        idle_watchdog(conn, idle, std::chrono::seconds(settings_.client_timeout)),
+        idle_watchdog([conn] { conn->close(); }, idle,
+                      std::chrono::seconds(settings_.client_timeout)),
         boost::asio::detached);
 
   const std::string session_id = make_session_id();
-  // Until hello supplies the client's configured name.
-  std::string client_name = "client-" + std::to_string(*client_id);
-  std::shared_ptr<media::WebRtcPeer> peer;
 
+  // Transport-agnostic protocol + media session; replies go through the queue.
+  Session session(*this, session_id, *client_id, peer_ip,
+                  [queue](std::string_view s) { queue->push(std::string(s)); });
   room_manager_.register_participant(
       session_id, peer_ip, *client_id,
       [queue](const Message& m) { queue->push(m.serialize()); });
-
-  // Media lifecycle, tied to room membership: a WebRtcPeer is created (and
-  // wired into the room's mix-minus mixer) on join, torn down on leave or
-  // disconnect. The peer's appsrc is owned by the pipeline, so it is always
-  // removed from the mixer *before* the peer is destroyed.
-  std::string current_room;
-  bool muted = false;       // last media.state from this client (kept
-  bool camera_on = false;   // across joins)
-  auto destroy_media = [&]() {
-    if (!peer) return;
-    if (!current_room.empty()) {
-      auto mixer = get_mixer(current_room);
-      if (mixer) mixer->remove_participant(session_id);
-      auto comp = get_compositor(current_room);
-      comp->remove_viewer(session_id);
-      comp->remove_camera(session_id);
-      if (comp->presenter() == session_id) comp->set_presenter("");
-      comp.reset();
-      release_compositor_if_unused(current_room);
-    }
-    peer.reset();
-    current_room.clear();
-  };
-  auto create_media = [&](std::string room) -> boost::asio::awaitable<void> {
-    log("create_media: " + session_id + " room=" + room);
-    peer = std::make_shared<media::WebRtcPeer>(rt_);
-    peer->set_on_sdp([queue, session_id](const std::string& type,
-                                         const std::string& sdp) {
-      if (type == "offer") {
-        log("media.offer sent to " + session_id);
-        Message m;
-        m.type = MessageType::MediaOffer;
-        m.session_id = session_id;
-        m.payload = {{"sdp", sdp}};
-        queue->push(m.serialize());
-      }
-    });
-    peer->set_on_ice([queue, session_id](int mline,
-                                         const std::string& cand) {
-      Message m;
-      m.type = MessageType::MediaIce;
-      m.session_id = session_id;
-      m.payload = {{"mline", mline}, {"candidate", cand}};
-      queue->push(m.serialize());
-    });
-    GstElement* appsrc = peer->enable_audio_send();
-    auto mixer = get_mixer(room);
-    mixer->add_participant(session_id, appsrc);
-    // A client muted before joining (e.g. push-to-talk mode) must stay muted.
-    mixer->set_muted(session_id, muted);
-    // Video: m-line 1 = the room view (encoded once per room), m-line 2 = this
-    // client's screen (shown when it holds the presenter lease).
-    auto comp = get_compositor(room);
-    GstElement* view_src = peer->add_encoded_video_sender(
-        media::WebRtcPeer::kMlineRoomView, media::RoomCompositor::kWidth,
-        media::RoomCompositor::kHeight, media::RoomCompositor::kFps);
-    comp->add_viewer(session_id, view_src);
-    peer->add_video_receive_channel(
-        media::WebRtcPeer::kMlineScreen,
-        [comp, session_id](GstSample* s) { comp->on_screen_frame(session_id, s); });
-    // m-line 3: this client's camera, shown in the room grid while on.
-    comp->add_camera(session_id, client_name);
-    comp->set_camera_on(session_id, camera_on);
-    peer->add_video_receive_channel(
-        media::WebRtcPeer::kMlineCamera,
-        [comp, session_id](GstSample* s) { comp->on_camera_frame(session_id, s); });
-    if (room_manager_.presenter(room) == session_id) comp->set_presenter(session_id);
-    peer->enable_audio_receive([mixer, session_id, this](GstSample* s) {
-      int n = received_buffers_.fetch_add(1, std::memory_order_relaxed) + 1;
-      double rms = sample_rms(s);
-      if (n == 1) {
-        log("first audio from " + session_id + " (rms=" + std::to_string(rms) +
-            ")");
-      } else if (n % 100 == 0) {
-        log("audio " + session_id + " bufs=" + std::to_string(n) +
-            " rms=" + std::to_string(rms));
-      }
-      mixer->on_pcm(session_id, s);
-      room_manager_.update_speaking(session_id, rms);
-    });
-    // The send appsrc is passive, so it must be bootstrapped: play the pipeline,
-    // push a steady stream of silence so the encode chain establishes caps and
-    // assigns an SSRC, then create the offer. Creating the offer before the SSRC
-    // exists yields an SDP missing a=ssrc that the answerer cannot negotiate.
-    peer->play();
-    // Push the silence stream at 20 ms intervals without blocking the I/O
-    // thread: each iteration waits on a timer instead of sleeping.
-    boost::asio::steady_timer bootstrap(
-        co_await boost::asio::this_coro::executor);
-    for (int i = 0; i < 20; ++i) {
-      push_silence(appsrc);
-      bootstrap.expires_after(std::chrono::milliseconds(20));
-      boost::system::error_code ec;
-      co_await bootstrap.async_wait(
-          boost::asio::redirect_error(boost::asio::use_awaitable, ec));
-      if (ec) break;  // shutting down
-    }
-    peer->create_offer();
-    current_room = room;
-    co_return;
-  };
 
   const auto connected_at = std::chrono::steady_clock::now();
   auto last_rx = connected_at;
@@ -595,171 +586,9 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
       break;
     }
 
-    switch (msg.type) {
-      case MessageType::Hello: {
-        if (msg.payload.contains("name") && msg.payload["name"].is_string() &&
-            !msg.payload["name"].get<std::string>().empty()) {
-          client_name = msg.payload["name"].get<std::string>();
-        }
-        room_manager_.set_name(session_id, client_name);
-        if (peer && !current_room.empty())  // name under the camera
-          get_compositor(current_room)->set_name(session_id, client_name);
-        log("hello: " + client_name + " (" + peer_ip + ", client " +
-            std::to_string(*client_id) + ")");
-        Message w;
-        w.type = MessageType::Welcome;
-        w.session_id = session_id;
-        w.payload = {{"name", client_name}, {"server", build_version()}};
-        // Chat (XMPP): where to connect; the client verifies the chat
-        // server's certificate with the same pin as ours.
-        if (!settings_.xmpp_domain.empty()) {
-          w.payload["chat"] = {{"domain", settings_.xmpp_domain},
-                               {"muc", settings_.xmpp_muc_domain},
-                               {"port", settings_.xmpp_port},
-                               {"host", settings_.xmpp_host}};
-        }
-        send(w);
-        break;
-      }
-      case MessageType::MediaAnswer: {
-        log("media.answer from " + client_name);
-        if (peer && msg.payload.contains("sdp") &&
-            msg.payload["sdp"].is_string()) {
-          peer->set_remote_description("answer",
-                                       msg.payload["sdp"].get<std::string>());
-        }
-        break;
-      }
-      case MessageType::MediaIce: {
-        if (peer && msg.payload.contains("mline") &&
-            msg.payload["mline"].is_number_integer() &&
-            msg.payload.contains("candidate") &&
-            msg.payload["candidate"].is_string()) {
-          peer->add_ice_candidate(msg.payload["mline"].get<int>(),
-                                  msg.payload["candidate"].get<std::string>());
-        }
-        break;
-      }
-      case MessageType::MediaState: {
-        // Mute/unmute: excluded from others' mix (mixer), reflected in
-        // participant snapshots/updates (room manager).
-        // Fields are independent: a message may carry only one of them.
-        if (msg.payload.contains("muted") && msg.payload["muted"].is_boolean()) {
-          muted = msg.payload["muted"].get<bool>();
-          log("media.state: " + client_name + " muted=" + (muted ? "1" : "0"));
-          room_manager_.set_muted(session_id, muted);
-          if (!current_room.empty()) {
-            auto mixer = get_mixer(current_room);
-            if (mixer) mixer->set_muted(session_id, muted);
-          }
-        }
-        if (msg.payload.contains("camera") && msg.payload["camera"].is_boolean()) {
-          camera_on = msg.payload["camera"].get<bool>();
-          log("media.state: " + client_name + " camera=" +
-              (camera_on ? "on" : "off"));
-          if (peer && !current_room.empty())
-            get_compositor(current_room)->set_camera_on(session_id, camera_on);
-        }
-        break;
-      }
-      case MessageType::ScreenRequest: {
-        std::string room_name = current_room;
-        if (msg.payload.contains("room") && msg.payload["room"].is_string()) {
-          room_name = msg.payload["room"].get<std::string>();
-        }
-        std::string err;
-        if (room_manager_.request_presenter(session_id, room_name, err)) {
-          log("screen.request granted: " + client_name + " in " + room_name);
-          if (peer && room_name == current_room)
-            get_compositor(room_name)->set_presenter(session_id);
-          Message g;
-          g.type = MessageType::ScreenGrant;
-          g.session_id = session_id;
-          g.request_id = msg.request_id;
-          g.payload = {{"room", room_name}};
-          send(g);
-        } else {
-          log("screen.request rejected: " + client_name + " (" + err + ")");
-          Message e;
-          e.type = MessageType::Error;
-          e.session_id = session_id;
-          e.request_id = msg.request_id;
-          e.payload = {{"reason", err}};
-          send(e);
-        }
-        break;
-      }
-      case MessageType::ScreenRelease: {
-        log("screen.release: " + client_name);
-        room_manager_.release_presenter(session_id);
-        if (!current_room.empty()) {
-          auto comp = get_compositor(current_room);
-          if (comp->presenter() == session_id) comp->set_presenter("");
-        }
-        break;
-      }
-      case MessageType::RoomList: {
-        Message r;
-        r.type = MessageType::RoomList;
-        r.session_id = session_id;
-        r.request_id = msg.request_id;
-        nlohmann::json arr = nlohmann::json::array();
-        for (const auto& room : room_manager_.list_rooms()) {
-          arr.push_back({{"name", room.name},
-                         {"capacity", room.capacity},
-                         {"participants", room.participant_count}});
-        }
-        r.payload = {{"rooms", arr}};
-        send(r);
-        break;
-      }
-      case MessageType::RoomJoin: {
-        std::string room_name;
-        if (msg.payload.contains("room") && msg.payload["room"].is_string()) {
-          room_name = msg.payload["room"].get<std::string>();
-        }
-        std::string err;
-        if (!room_manager_.join(session_id, room_name, err)) {
-          log("room.join rejected: " + client_name + " -> " + room_name + " (" +
-              err + ")");
-          Message e;
-          e.type = MessageType::Error;
-          e.session_id = session_id;
-          e.request_id = msg.request_id;
-          e.payload = {{"reason", err}};
-          send(e);
-        } else {
-          log("room.join: " + client_name + " -> " + room_name);
-          // Re-wire media for the (new) room: tear down any previous room's
-          // peer, then create a fresh one wired into this room's mixer.
-          destroy_media();
-          co_await create_media(room_name);
-        }
-        break;
-      }
-      case MessageType::RoomLeave: {
-        log("room.leave: " + client_name);
-        room_manager_.leave(session_id);
-        destroy_media();
-        break;
-      }
-      case MessageType::Ping: {
-        Message p;
-        p.type = MessageType::Pong;
-        p.session_id = session_id;
-        p.request_id = msg.request_id;
-        send(p);
-        break;
-      }
-      default: {
-        log("unsupported message type from " + client_name);
-        Message e;
-        e.type = MessageType::Error;
-        e.session_id = session_id;
-        e.payload = {{"reason", "unsupported"}};
-        send(e);
-        break;
-      }
+    if (!(co_await session.handle(std::move(msg)))) {
+      reason = "session closed";
+      break;
     }
   }
 
@@ -767,18 +596,177 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
     using std::chrono::duration_cast;
     using std::chrono::seconds;
     const auto now = std::chrono::steady_clock::now();
-    log("disconnected: " + client_name + " (" + peer_ip + ", client " +
-        std::to_string(*client_id) + ", " + session_id + ") reason: " + reason +
-        "; connected " +
-        std::to_string(duration_cast<seconds>(now - connected_at).count()) +
-        " s, last message " +
-        std::to_string(duration_cast<seconds>(now - last_rx).count()) +
-        " s ago" + (current_room.empty() ? "" : ", room " + current_room));
+    reason += "; connected " +
+              std::to_string(duration_cast<seconds>(now - connected_at).count()) +
+              " s, last message " +
+              std::to_string(duration_cast<seconds>(now - last_rx).count()) +
+              " s ago";
   }
-  room_manager_.unregister_participant(session_id);
-  destroy_media();
+  session.disconnect(reason);
   queue->close();
   conn->close();
+}
+
+boost::asio::awaitable<void> ConferenceServer::accept_ws_loop(
+    boost::asio::ip::tcp::acceptor& acc) {
+  while (running_.load()) {
+    boost::asio::ip::tcp::socket socket(pool_.io());
+    boost::system::error_code ec;
+    co_await acc.async_accept(
+        socket, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    if (ec) break;
+    std::string peer_ip = socket.remote_endpoint().address().to_string();
+    if (settings_.max_clients != 0 &&
+        active_conns_.fetch_add(1, std::memory_order_relaxed) >=
+            settings_.max_clients) {
+      active_conns_.fetch_sub(1, std::memory_order_relaxed);
+      log("web connection from " + peer_ip + " rejected: server full");
+      continue;
+    }
+    log("web connection from " + peer_ip);
+    boost::asio::co_spawn(
+        boost::asio::make_strand(pool_.io()),
+        handle_ws_connection(std::move(socket), std::move(peer_ip)),
+        boost::asio::detached);
+  }
+}
+
+boost::asio::awaitable<void> ConferenceServer::handle_ws_connection(
+    boost::asio::ip::tcp::socket socket, std::string peer_ip) {
+  struct CountGuard {
+    std::atomic<std::size_t>& count;
+    ~CountGuard() { count.fetch_sub(1, std::memory_order_relaxed); }
+  } count_guard{active_conns_};
+
+  namespace beast = boost::beast;
+
+  auto conn = std::make_shared<WsConn>(std::move(socket), web_ssl_ctx_.get());
+
+  // TLS handshake (server certificate only; the browser verifies it).
+  boost::system::error_code ec;
+  co_await conn->ws.next_layer().async_handshake(
+      boost::asio::ssl::stream_base::server,
+      boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  if (ec) {
+    log("web TLS handshake failed: " + peer_ip + " (" + ec.message() + ")");
+    co_return;
+  }
+
+  // WebSocket handshake (HTTP Upgrade).
+  co_await conn->ws.async_accept(
+      boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  if (ec) {
+    log("web handshake failed: " + peer_ip + " (" + ec.message() + ")");
+    co_return;
+  }
+
+  // The first WebSocket message is the short-lived token.
+  beast::flat_buffer buf;
+  co_await conn->ws.async_read(
+      buf, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  if (ec) {
+    log("web token read failed: " + peer_ip + " (" + ec.message() + ")");
+    co_return;
+  }
+  const std::string token = beast::buffers_to_string(buf.data());
+  buf.consume(buf.size());
+
+  std::string why;
+  const std::optional<int> client_id = authorize_token(peer_ip, token, why);
+  if (!client_id) {
+    log("web REJECTED " + peer_ip + " (" + why + ")");
+    Message err;
+    err.type = MessageType::Error;
+    err.payload = {{"reason", "unauthorized"}};
+    co_await conn->ws.async_write(
+        boost::asio::buffer(err.serialize()),
+        boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    co_return;
+  }
+  log("web authorized " + peer_ip + " as client " + std::to_string(*client_id));
+
+  auto queue = std::make_shared<WriteQueue>(pool_.io());
+  const auto strand = co_await boost::asio::this_coro::executor;
+  boost::asio::co_spawn(
+      strand,
+      ws_writer(conn, queue,
+                peer_ip + " web client " + std::to_string(*client_id)),
+      boost::asio::detached);
+
+  const std::string session_id = make_session_id();
+  Session session(*this, session_id, *client_id, peer_ip,
+                  [queue](std::string_view s) { queue->push(std::string(s)); });
+  room_manager_.register_participant(
+      session_id, peer_ip, *client_id,
+      [queue](const Message& m) { queue->push(m.serialize()); });
+
+  auto idle = std::make_shared<IdleState>(strand);
+  struct IdleGuard {
+    std::shared_ptr<IdleState> st;
+    ~IdleGuard() {
+      st->done = true;
+      st->timer.cancel();
+    }
+  } idle_guard{idle};
+  if (settings_.client_timeout != 0)
+    boost::asio::co_spawn(
+        strand,
+        idle_watchdog(
+            [conn] { boost::beast::get_lowest_layer(conn->ws).close(); }, idle,
+            std::chrono::seconds(settings_.client_timeout)),
+        boost::asio::detached);
+
+  const auto connected_at = std::chrono::steady_clock::now();
+  auto last_rx = connected_at;
+  std::string reason = "unknown";
+  for (;;) {
+    beast::flat_buffer rb;
+    co_await conn->ws.async_read(
+        rb, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    if (ec) {
+      reason = !running_.load()
+                   ? "server shutting down"
+               : idle->timed_out
+                   ? "no message for " +
+                         std::to_string(settings_.client_timeout) +
+                         " s (keepalive missed)"
+                   : "read failed: " + ec.message();
+      break;
+    }
+    last_rx = std::chrono::steady_clock::now();
+    idle->last_rx = last_rx;
+
+    Message msg;
+    try {
+      msg = Message::parse(beast::buffers_to_string(rb.data()));
+    } catch (const ProtocolError& pe) {
+      reason = std::string("bad message: ") + pe.what();
+      Message e;
+      e.type = MessageType::Error;
+      e.session_id = session_id;
+      e.payload = {{"reason", "bad_message"}};
+      queue->push(e.serialize());
+      break;
+    }
+    if (!(co_await session.handle(std::move(msg)))) {
+      reason = "session closed";
+      break;
+    }
+  }
+
+  {
+    using std::chrono::duration_cast;
+    using std::chrono::seconds;
+    const auto now = std::chrono::steady_clock::now();
+    reason += "; connected " +
+              std::to_string(duration_cast<seconds>(now - connected_at).count()) +
+              " s, last message " +
+              std::to_string(duration_cast<seconds>(now - last_rx).count()) +
+              " s ago";
+  }
+  session.disconnect(reason);
+  queue->close();
+  boost::beast::get_lowest_layer(conn->ws).close();
 }
 
 }  // namespace conf

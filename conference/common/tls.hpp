@@ -91,6 +91,12 @@ void require_rsa_key(const EVP_PKEY* key, const std::string& what);
 SslContext make_server_ssl_context(const std::string& cert_path,
                                    const std::string& key_path);
 
+// TLS 1.3 server context for the WebSocket (web client) endpoint: server
+// certificate only, no client certificate. The web client authenticates with a
+// short-lived token instead of mutual TLS.
+SslContext make_web_ssl_context(const std::string& cert_path,
+                                const std::string& key_path);
+
 // TLS 1.3 client context. With cert_path/key_path set, the client presents
 // that certificate (RSA >= kMinRsaBits) for mutual TLS; throws if it cannot be
 // loaded. Empty paths mean no client certificate (a production server rejects

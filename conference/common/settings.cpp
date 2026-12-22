@@ -48,6 +48,12 @@ ServerSettings load_settings(SqliteDb& db) {
     s.control_port = static_cast<std::uint16_t>(port);
   }
 
+  std::uint64_t wport = 0;
+  if (parse_u64(get_config(db, "web_port", "0"), wport) &&
+      (wport == 0 || is_valid_port(wport))) {
+    s.web_port = static_cast<std::uint16_t>(wport);
+  }
+
   std::uint64_t threads = 0;
   if (parse_u64(get_config(db, "io_threads", "0"), threads) && threads <= 4096) {
     s.io_threads = static_cast<std::size_t>(threads);
@@ -93,6 +99,7 @@ bool parse_cli_options(const std::vector<std::string>& args, CliOptions& out,
       ("db", po::value<std::string>(), "SQLite database path")
       ("bind-ip", po::value<std::string>(), "bind address(es), comma-separated (override)")
       ("control-port", po::value<unsigned int>(), "control port (override)")
+      ("web-port", po::value<unsigned int>(), "WebSocket port for the web client (override; 0 = disabled)")
       ("io-threads", po::value<std::size_t>(), "I/O thread count (0 = auto)")
       ("cert", po::value<std::string>(), "TLS certificate path")
       ("key", po::value<std::string>(), "TLS private key path")
@@ -123,6 +130,16 @@ bool parse_cli_options(const std::vector<std::string>& args, CliOptions& out,
     out.has_control_port = true;
   }
 
+  if (vm.count("web-port")) {
+    unsigned int p = vm["web-port"].as<unsigned int>();
+    if (p != 0 && !is_valid_port(p)) {
+      error = "web-port must be 0 (disabled) or 1-65535";
+      return false;
+    }
+    out.web_port = static_cast<std::uint16_t>(p);
+    out.has_web_port = true;
+  }
+
   if (vm.count("io-threads")) {
     std::size_t n = vm["io-threads"].as<std::size_t>();
     if (n > 4096) {
@@ -142,6 +159,7 @@ bool parse_cli_options(const std::vector<std::string>& args, CliOptions& out,
 void apply_overrides(ServerSettings& s, const CliOptions& o) {
   if (!o.bind_ip.empty()) s.bind_ip = o.bind_ip;
   if (o.has_control_port) s.control_port = o.control_port;
+  if (o.has_web_port) s.web_port = o.web_port;
   if (o.has_io_threads) s.io_threads = o.io_threads;
   if (!o.cert_path.empty()) s.cert_path = o.cert_path;
   if (!o.key_path.empty()) s.key_path = o.key_path;

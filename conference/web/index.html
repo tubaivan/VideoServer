@@ -1,0 +1,242 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+     Copyright (C) 2026 Ivan Stoev — VideoServer web client (audio only). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conference</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; margin-top: .75rem; font-size: .85rem; color: #444; }
+  input, select, button { font-size: 1rem; padding: .4rem; margin-top: .2rem; }
+  input[type=text] { width: 100%; box-sizing: border-box; }
+  .row { display: flex; gap: .5rem; align-items: flex-end; flex-wrap: wrap; }
+  .row > * { flex: 1 1 auto; }
+  #status { display: inline-block; margin-left: .5rem; padding: .2rem .5rem; border-radius: 4px; background: #eee; }
+  #status.on { background: #cdeacd; }
+  #status.err { background: #f5c6c6; }
+  ul { list-style: none; padding: 0; }
+  li { padding: .2rem 0; }
+  .muted { color: #999; }
+</style>
+</head>
+<body>
+  <h1>Conference</h1>
+
+  <label>Server</label>
+  <input id="url" type="text" value="wss://127.0.0.1:8444">
+  <label>Token (short-lived, from <code>conference-admin web-token issue</code>)</label>
+  <input id="token" type="text" autocomplete="off">
+  <label>Your name</label>
+  <input id="name" type="text" value="web">
+  <div class="row">
+    <button id="connect">Connect</button>
+    <button id="disconnect" disabled>Disconnect</button>
+    <span id="status">disconnected</span>
+  </div>
+
+  <label>Room</label>
+  <div class="row">
+    <select id="rooms"></select>
+    <button id="join" disabled>Join</button>
+    <button id="leave" disabled>Leave</button>
+    <button id="mute" disabled>Mute</button>
+  </div>
+
+  <h3>Participants</h3>
+  <ul id="participants"></ul>
+
+  <audio id="audio" autoplay></audio>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let ws = null, pc = null, micStream = null, muted = false, room = "";
+
+const status = (text, cls) => {
+  const s = $("status");
+  s.textContent = text;
+  s.className = cls || "";
+};
+
+function send(obj) {
+  ws.send(JSON.stringify(Object.assign({version: 1}, obj)));
+}
+
+// --- WebRTC -------------------------------------------------------------
+async function ensureMic() {
+  if (micStream) return;
+  micStream = await navigator.mediaDevices.getUserMedia({audio: true});
+  micStream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+}
+
+function makePeer() {
+  pc = new RTCPeerConnection();
+  pc.onicecandidate = e => {
+    if (e.candidate) {
+      send({type: "media.ice",
+            payload: {mline: e.candidate.sdpMLineIndex,
+                      candidate: e.candidate.candidate}});
+    }
+  };
+  pc.ontrack = e => {
+    if (e.track.kind === "audio") {
+      $("audio").srcObject = e.streams[0];
+    }
+  };
+  micStream.getTracks().forEach(t => pc.addTrack(t, micStream));
+}
+
+async function onOffer(sdp) {
+  if (!pc) makePeer();
+  await pc.setRemoteDescription({type: "offer", sdp});
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  send({type: "media.answer", payload: {sdp: answer.sdp}});
+}
+
+function onIce(mline, candidate) {
+  if (pc && candidate) {
+    pc.addIceCandidate({sdpMLineIndex: mline, candidate}).catch(() => {});
+  }
+}
+
+function teardownPeer() {
+  if (pc) { pc.close(); pc = null; }
+  $("audio").srcObject = null;
+}
+
+// --- protocol -----------------------------------------------------------
+function onMessage(msg) {
+  const p = msg.payload || {};
+  switch (msg.type) {
+    case "welcome":
+      status("connected as " + (p.name || "?"), "on");
+      $("join").disabled = false;
+      $("mute").disabled = false;
+      send({type: "room.list"});
+      break;
+    case "room.list":
+      $("rooms").innerHTML = "";
+      for (const r of (p.rooms || [])) {
+        const o = document.createElement("option");
+        o.value = r.name;
+        o.textContent = r.name + " (" + r.participants + "/" + r.capacity + ")";
+        $("rooms").appendChild(o);
+      }
+      break;
+    case "participant.snapshot":
+      renderParticipants(p.participants || []);
+      break;
+    case "participant.update":
+      // Simplest: ask the server for a fresh snapshot? No — apply the event.
+      applyParticipantUpdate(p);
+      break;
+    case "media.offer":
+      onOffer(p.sdp);
+      break;
+    case "media.ice":
+      onIce(p.mline, p.candidate);
+      break;
+    case "error":
+      status("error: " + (p.reason || "?"), "err");
+      break;
+  }
+}
+
+let participants = [];
+function renderParticipants(list) {
+  participants = list;
+  drawParticipants();
+}
+function applyParticipantUpdate(p) {
+  const ev = p.event, part = p.participant || {};
+  if (ev === "join") {
+    participants = participants.filter(x => x.id !== part.id);
+    participants.push(part);
+  } else if (ev === "leave") {
+    participants = participants.filter(x => x.id !== part.id);
+  } else if (ev === "mute") {
+    participants.forEach(x => { if (x.id === part.id) x.muted = p.muted; });
+  } else if (ev === "speaking") {
+    participants.forEach(x => { if (x.id === part.id) x.speaking = p.speaking; });
+  }
+  drawParticipants();
+}
+function drawParticipants() {
+  const ul = $("participants");
+  ul.innerHTML = "";
+  for (const x of participants) {
+    const li = document.createElement("li");
+    li.textContent = (x.name || x.id) + (x.muted ? " (muted)" : "") +
+                     (x.speaking ? " 🔊" : "");
+    if (x.muted) li.className = "muted";
+    ul.appendChild(li);
+  }
+}
+
+// --- wiring -------------------------------------------------------------
+$("connect").onclick = async () => {
+  const url = $("url").value.trim(), token = $("token").value.trim();
+  if (!url || !token) { status("need server + token", "err"); return; }
+  try {
+    await ensureMic();
+  } catch (e) {
+    status("microphone: " + e.message, "err");
+    return;
+  }
+  ws = new WebSocket(url);
+  ws.onopen = () => {
+    ws.send(token);  // first message: the token
+    send({type: "hello", payload: {name: $("name").value}});
+    $("connect").disabled = true;
+    $("disconnect").disabled = false;
+  };
+  ws.onmessage = e => {
+    try { onMessage(JSON.parse(e.data)); } catch (_) {}
+  };
+  ws.onclose = () => {
+    status("disconnected");
+    teardownPeer();
+    $("connect").disabled = false;
+    $("disconnect").disabled = true;
+    $("join").disabled = true;
+    $("leave").disabled = true;
+    $("mute").disabled = true;
+    room = "";
+  };
+  ws.onerror = () => status("websocket error", "err");
+};
+
+$("disconnect").onclick = () => { if (ws) ws.close(); };
+
+$("join").onclick = () => {
+  room = $("rooms").value;
+  if (!room) return;
+  if (!pc) makePeer();  // mic already captured at connect
+  send({type: "room.join", payload: {room}});
+  $("join").disabled = true;
+  $("leave").disabled = false;
+};
+
+$("leave").onclick = () => {
+  send({type: "room.leave"});
+  teardownPeer();
+  participants = []; drawParticipants();
+  $("join").disabled = false;
+  $("leave").disabled = true;
+};
+
+$("mute").onclick = () => {
+  muted = !muted;
+  if (micStream) micStream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+  send({type: "media.state", payload: {muted}});
+  $("mute").textContent = muted ? "Unmute" : "Mute";
+};
+
+// keepalive: the server closes a connection idle for ~13 s.
+setInterval(() => { if (ws && ws.readyState === 1) send({type: "ping"}); }, 4000);
+</script>
+</body>
+</html>

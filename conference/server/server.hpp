@@ -52,6 +52,8 @@ namespace conf {
 // signaling, and per-participant audio activity when enabled.
 void set_server_verbose(bool on);
 
+class Session;
+
 class ConferenceServer {
  public:
   ConferenceServer(ServerSettings settings, std::string db_path);
@@ -73,6 +75,7 @@ class ConferenceServer {
   int received_buffers() const { return received_buffers_.load(); }
 
  private:
+  friend class Session;
   boost::asio::awaitable<void> accept_loop(boost::asio::ip::tcp::acceptor& acc);
   boost::asio::awaitable<void> handle_connection(boost::asio::ip::tcp::socket socket,
                                                  std::string peer_ip);
@@ -83,6 +86,15 @@ class ConferenceServer {
   std::optional<int> authorize_peer(const std::string& ip,
                                     const std::string& cert_pin,
                                     std::string& why);
+  // Look up the client by a short-lived web token (web_tokens table). Same
+  // network/enabled checks as authorize_peer.
+  std::optional<int> authorize_token(const std::string& ip,
+                                     const std::string& token,
+                                     std::string& why);
+  // WebSocket (web client) endpoint: WSS + token auth, same Session protocol.
+  boost::asio::awaitable<void> accept_ws_loop(boost::asio::ip::tcp::acceptor& acc);
+  boost::asio::awaitable<void> handle_ws_connection(
+      boost::asio::ip::tcp::socket socket, std::string peer_ip);
   void register_conn(std::shared_ptr<AsyncSsl> conn);
   void unregister_conn(const std::shared_ptr<AsyncSsl>& conn);
   std::shared_ptr<media::PcmMixer> get_mixer(const std::string& room);
@@ -94,8 +106,10 @@ class ConferenceServer {
   std::string db_path_;
   ThreadPool pool_;
   SslContext ssl_ctx_;
+  SslContext web_ssl_ctx_;  // server-only TLS for the WebSocket endpoint
   // One per bind address (bind_ip may list several; empty = all IPv4).
   std::vector<std::unique_ptr<boost::asio::ip::tcp::acceptor>> acceptors_;
+  std::vector<std::unique_ptr<boost::asio::ip::tcp::acceptor>> web_acceptors_;
   std::atomic<bool> running_{false};
   std::string bound_address_;
   std::uint16_t port_ = 0;

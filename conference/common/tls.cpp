@@ -219,6 +219,38 @@ SslContext make_server_ssl_context(const std::string& cert_path,
   return SslContext(ctx);
 }
 
+SslContext make_web_ssl_context(const std::string& cert_path,
+                                const std::string& key_path) {
+  SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+  if (!ctx) throw std::runtime_error("SSL_CTX_new (web) failed");
+  // TLS 1.3 only, but with the default crypto policy: a browser must be able
+  // to connect (the restrictive no-EC/ffdhe4096 policy is for the mutual-TLS
+  // control channel, not for the browser-facing WebSocket endpoint).
+  if (SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1) {
+    SSL_CTX_free(ctx);
+    throw std::runtime_error("cannot set TLS 1.3 minimum");
+  }
+  if (SSL_CTX_use_certificate_chain_file(ctx, cert_path.c_str()) != 1) {
+    SSL_CTX_free(ctx);
+    throw std::runtime_error("cannot load certificate: " + cert_path);
+  }
+  if (SSL_CTX_use_PrivateKey_file(ctx, key_path.c_str(), SSL_FILETYPE_PEM) !=
+      1) {
+    SSL_CTX_free(ctx);
+    throw std::runtime_error("cannot load private key: " + key_path);
+  }
+  try {
+    require_rsa_key(SSL_CTX_get0_privatekey(ctx), key_path);
+  } catch (...) {
+    SSL_CTX_free(ctx);
+    throw;
+  }
+  // Server-authenticated only: the browser verifies our certificate; the web
+  // client is authenticated by a short-lived token (see web_tokens).
+  SSL_CTX_set_num_tickets(ctx, 0);
+  return SslContext(ctx);
+}
+
 SslContext make_client_ssl_context(const std::string& cert_path,
                                    const std::string& key_path) {
   SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());

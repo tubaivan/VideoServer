@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License along with
 # VideoServer. If not, see <https://www.gnu.org/licenses/>.
 
-add_library(conference-server-lib STATIC server.cpp room_manager.cpp)
+add_library(conference-server-lib STATIC server.cpp room_manager.cpp session.cpp)
 target_link_libraries(conference-server-lib PUBLIC conference-common)
 target_include_directories(conference-server-lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
