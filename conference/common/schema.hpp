@@ -35,7 +35,9 @@ namespace conf {
 //            names come from each client's own configuration (hello).
 // Version 4: rooms.kind ('conference' | 'echo'): an echo room plays each
 //            participant's own audio back after a delay (level/device test).
-inline constexpr int kSchemaVersion = 4;
+// Version 5: web_tokens: short-lived tokens that authenticate the web client
+//            (WebSocket), mapped to an authorized client for access control.
+inline constexpr int kSchemaVersion = 5;
 
 // Highest applied version, or 0 if schema_version is missing or empty.
 int schema_version(SqliteDb& db);

@@ -68,8 +68,18 @@ CREATE TABLE IF NOT EXISTS room_members (
   PRIMARY KEY (room_id, client_id)
 );
 
+-- Short-lived tokens for the web client (WebSocket). A token authenticates the
+-- connection and maps it to an authorized client (its network/enabled/ACL all
+-- follow from the client row). expires_at is a unix-epoch (seconds).
+CREATE TABLE IF NOT EXISTS web_tokens (
+  token      TEXT PRIMARY KEY,
+  client_id  INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
 -- A fresh database is created at the current version. An existing database
 -- already has a schema_version row, so nothing is recorded here and
 -- conference-admin's migrate step upgrades it (common/schema.cpp).
 INSERT INTO schema_version (version)
-  SELECT 4 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+  SELECT 5 WHERE NOT EXISTS (SELECT 1 FROM schema_version);

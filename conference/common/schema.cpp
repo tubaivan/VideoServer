@@ -83,6 +83,21 @@ ALTER TABLE rooms ADD COLUMN kind TEXT NOT NULL DEFAULT 'conference'
 INSERT INTO schema_version (version) VALUES (4);
 )sql";
 
+// 4 -> 5: web tokens. A short-lived token authenticates a WebSocket (web
+// client) connection and maps it to an authorized client (network + enabled +
+// ACL all follow from the client row). Tokens expire: the server refuses an
+// expired one, and `web-token issue`/`revoke` manage them. IF NOT EXISTS keeps
+// it idempotent with schema.sql (which also creates the table on a fresh DB).
+constexpr const char* kMigration5 = R"sql(
+CREATE TABLE IF NOT EXISTS web_tokens (
+  token      TEXT PRIMARY KEY,
+  client_id  INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+INSERT INTO schema_version (version) VALUES (5);
+)sql";
+
 void apply(SqliteDb& db, int to, const char* sql) {
   db.exec("PRAGMA foreign_keys = OFF;");
   try {
@@ -130,6 +145,10 @@ int migrate(SqliteDb& db) {
   }
   if (v < 4) {
     apply(db, 4, kMigration4);
+    ++applied;
+  }
+  if (v < 5) {
+    apply(db, 5, kMigration5);
     ++applied;
   }
   return applied;

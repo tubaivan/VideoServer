@@ -24,6 +24,8 @@
 #include "tls.hpp"
 #include "validation.hpp"
 
+#include <openssl/rand.h>
+
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -54,6 +56,9 @@ Usage:
   conference-admin <db> room add <name> [capacity] [--echo]
   conference-admin <db> room list
   conference-admin <db> room set-enabled <name> <0|1>
+  conference-admin <db> web-token issue --client <client> [--ttl SECONDS]
+  conference-admin <db> web-token revoke <token>
+  conference-admin <db> web-token list
 
 <network> is CIDR (192.168.0.0/24, fd00::/64) or a single address (= /32,
 /128), or a comma-separated list of them (192.168.88.0/24,10.10.0.0/24). A
@@ -315,6 +320,50 @@ int parse_bool(const std::string& s) {
   fail("expected 0 or 1, got: " + s);
 }
 
+// A 128-bit random token (32 hex chars) for the web client.
+std::string random_token() {
+  unsigned char buf[16];
+  if (RAND_bytes(buf, sizeof(buf)) != 1) fail("RAND_bytes failed");
+  static const char* hex = "0123456789abcdef";
+  std::string s;
+  s.reserve(32);
+  for (unsigned char c : buf) {
+    s += hex[c >> 4];
+    s += hex[c & 0x0f];
+  }
+  return s;
+}
+
+void cmd_web_token_issue(SqliteDb& db, int client_id, int ttl_secs) {
+  const std::string token = random_token();
+  Statement st(db,
+               "INSERT INTO web_tokens (token, client_id, expires_at) "
+               "VALUES (?1, ?2, strftime('%s','now') + ?3);");
+  st.bind(1, token);
+  st.bind(2, client_id);
+  st.bind(3, ttl_secs);
+  st.exec();
+  // The token is the only stdout output, so it is easy to pipe/scrape.
+  std::cout << token << "\n";
+}
+
+void cmd_web_token_revoke(SqliteDb& db, const std::string& token) {
+  Statement st(db, "DELETE FROM web_tokens WHERE token = ?1;");
+  st.bind(1, token);
+  st.exec();
+  if (sqlite3_changes(db.get()) == 0) fail("no such token");
+  std::cout << "revoked\n";
+}
+
+void cmd_web_token_list(SqliteDb& db) {
+  Statement st(db, "SELECT token, client_id, expires_at FROM web_tokens "
+                   "ORDER BY expires_at;");
+  while (st.step()) {
+    std::cout << st.column_text(0) << "\tclient " << st.column_int(1)
+              << "\texpires " << st.column_int(2) << "\n";
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -413,6 +462,38 @@ int main(int argc, char** argv) {
         cmd_room_set_enabled(db, a[3], parse_bool(a[4]) != 0);
       } else {
         fail("unknown room subcommand: " + a[2]);
+      }
+
+    } else if (cmd == "web-token") {
+      require_args(a, 3, "web-token subcommand");
+      if (a[2] == "issue") {
+        int client_id = -1;
+        int ttl = 300;  // 5 minutes
+        for (std::size_t i = 3; i < a.size(); ++i) {
+          if (a[i] == "--client") {
+            if (i + 1 >= a.size()) fail("--client needs a value");
+            client_id = client_id_arg(db, a[++i]);
+          } else if (a[i] == "--ttl") {
+            if (i + 1 >= a.size()) fail("--ttl needs a value");
+            try {
+              ttl = std::stoi(a[++i]);
+            } catch (const std::exception&) {
+              fail("invalid ttl: " + a[i]);
+            }
+          } else {
+            fail("unknown option: " + a[i]);
+          }
+        }
+        if (client_id < 0) fail("--client ID is required");
+        if (ttl <= 0) fail("ttl must be > 0");
+        cmd_web_token_issue(db, client_id, ttl);
+      } else if (a[2] == "revoke") {
+        require_args(a, 4, "<token>");
+        cmd_web_token_revoke(db, a[3]);
+      } else if (a[2] == "list") {
+        cmd_web_token_list(db);
+      } else {
+        fail("unknown web-token subcommand: " + a[2]);
       }
 
     } else {
