@@ -43,10 +43,12 @@ bool RoomManager::is_echo_room(const std::string& room_name) const {
 }
 
 void RoomManager::register_participant(const std::string& id, std::string name,
+                                       int client_id,
                                        std::function<void(const Message&)> send) {
   std::lock_guard<std::mutex> lk(mutex_);
   Participant p;
   p.name = std::move(name);
+  p.client_id = client_id;
   p.send = std::move(send);
   participants_[id] = std::move(p);
 }
@@ -280,8 +282,17 @@ bool RoomManager::request_presenter(const std::string& id,
     return false;
   }
   if (!room->presenter.empty() && room->presenter != id) {
-    error = "presenter exists";
-    return false;
+    // A reconnecting client gets a fresh session id: let a new session of the
+    // same authorized client take over the lease from its (ghost) old session,
+    // which the server has not timed out yet (client_timeout, default 13 s).
+    auto old = participants_.find(room->presenter);
+    const bool same_client =
+        pit->second.client_id >= 0 && old != participants_.end() &&
+        old->second.client_id == pit->second.client_id;
+    if (!same_client) {
+      error = "presenter exists";
+      return false;
+    }
   }
 
   room->presenter = id;

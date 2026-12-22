@@ -455,7 +455,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_connection(
   std::shared_ptr<media::WebRtcPeer> peer;
 
   room_manager_.register_participant(
-      session_id, peer_ip,
+      session_id, peer_ip, *client_id,
       [queue](const Message& m) { queue->push(m.serialize()); });
 
   // Media lifecycle, tied to room membership: a WebRtcPeer is created (and

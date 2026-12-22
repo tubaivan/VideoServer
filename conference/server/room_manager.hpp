@@ -52,6 +52,7 @@ class RoomManager {
 
   // Register/unregister a control connection as a participant.
   void register_participant(const std::string& id, std::string name,
+                            int client_id,
                             std::function<void(const Message&)> send);
   void unregister_participant(const std::string& id);
 
@@ -108,6 +109,7 @@ class RoomManager {
     std::string name;
     std::function<void(const Message&)> send;
     std::string room;  // current room name (empty if none)
+    int client_id = -1;  // the authorized client (certificate), not the session
     bool muted = false;
     bool speaking = false;
   };

@@ -112,6 +112,22 @@ int main() {
   cfg.client_cert_path = test_certs::shared_client().crt;
   cfg.client_key_path = test_certs::shared_client().key;
 
+  // A second, distinct client for B (different certificate -> different id),
+  // so the presenter rule is exercised between two *clients*.
+  test_certs::Identity id_b;
+  test_certs::make_identity(id_b, "test_screen_share_b");
+  {
+    conf::SqliteDb db(db_path);
+    conf::Statement st(db,
+        "INSERT INTO clients (network, cert_pin, enabled) "
+        "VALUES ('127.0.0.1/32', ?1, 1);");
+    st.bind(1, id_b.pin);
+    st.exec();
+  }
+  ClientConfig cfg_b = cfg;
+  cfg_b.client_cert_path = id_b.crt;
+  cfg_b.client_key_path = id_b.key;
+
   View va, vb;
   auto video = [](View& v) {
     return [&v](ConferenceClient& c) {
@@ -120,7 +136,7 @@ int main() {
     };
   };
   auto a = std::make_unique<MC>(cfg, "a", "silence", "general", video(va));
-  MC b(cfg, "b", "silence", "general", video(vb));
+  MC b(cfg_b, "b", "silence", "general", video(vb));
 
   // 1. Both get the room view: 1280x720, empty (black) while nobody presents.
   CHECK(wait_for([&] { return va.frames > 5 && vb.frames > 5; }));

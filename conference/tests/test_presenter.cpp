@@ -112,7 +112,7 @@ int main() {
   const char* db_path = "test_presenter.db";
   write_cert_key_files(ck.cert, ck.key, crt, keyfile);
   std::remove(db_path);
-  init_db(db_path, schema, {"general"});
+  init_db(db_path, schema, {"general", "reconnect"});
 
   ServerSettings s;
   s.bind_ip = "127.0.0.1";
@@ -134,8 +134,24 @@ int main() {
   cfg.client_key_path = test_certs::shared_client().key;
   cfg.client_name = "t";
 
+  // A second, distinct client (different certificate -> different client id):
+  // "one presenter per room" is about *clients*, not sessions.
+  test_certs::Identity id_b;
+  test_certs::make_identity(id_b, "test_presenter_b");
+  {
+    conf::SqliteDb db(db_path);
+    conf::Statement st(db,
+        "INSERT INTO clients (network, cert_pin, enabled) "
+        "VALUES ('127.0.0.1/32', ?1, 1);");
+    st.bind(1, id_b.pin);
+    st.exec();
+  }
+  ClientConfig cfg_b = cfg;
+  cfg_b.client_cert_path = id_b.crt;
+  cfg_b.client_key_path = id_b.key;
+
   TC a(cfg);
-  TC b(cfg);
+  TC b(cfg_b);
 
   auto join = [](TC& c) {
     Message j;
@@ -179,6 +195,33 @@ int main() {
     b.send(r2);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(b.got(MessageType::ScreenGrant));
+  }
+
+  // Reconnect: a new session of the same client (same certificate, same client
+  // id) takes over the presenter lease from its own previous session, which
+  // the server may not have noticed is gone yet (client_timeout).
+  {
+    Message j;
+    j.type = MessageType::RoomJoin;
+    j.payload = {{"room", "reconnect"}};
+    Message req;
+    req.type = MessageType::ScreenRequest;
+    req.payload = {{"room", "reconnect"}};
+
+    TC c(cfg);  // client 1, first session
+    c.send(j);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    c.send(req);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    CHECK(c.got(MessageType::ScreenGrant));
+
+    TC c2(cfg);  // client 1 again, a fresh session (reconnect)
+    c2.send(j);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    c2.send(req);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    CHECK(c2.got(MessageType::ScreenGrant));  // took over, not "presenter exists"
+    CHECK(!c2.got_error("presenter exists"));
   }
 
   server.stop();
