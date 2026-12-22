@@ -62,6 +62,29 @@ def git(*args, **kw):
                           capture_output=True, **kw).stdout
 
 
+def extract_tree(t, dest):
+    """Extract tar `t` into `dest` with path-traversal checks.
+
+    Python >= 3.12 has tarfile.data_filter; older Pythons (this machine has
+    3.10) get the same protections here. We archive our own git tree, but the
+    checks are kept so the behaviour is identical everywhere.
+    """
+    if hasattr(tarfile, "data_filter"):
+        t.extractall(dest, filter="data")
+        return
+    root = os.path.realpath(dest)
+    for m in t.getmembers():
+        target = os.path.realpath(os.path.join(dest, m.name))
+        if target != root and not target.startswith(root + os.sep):
+            raise SystemExit("unsafe path in archive: " + m.name)
+        if m.islnk() or m.issym():
+            link = os.path.realpath(os.path.join(
+                os.path.dirname(target), m.linkname))
+            if not link.startswith(root + os.sep):
+                raise SystemExit("unsafe link in archive: " + m.name)
+    t.extractall(dest)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     add_client_args(ap, os.path.join(SRC, "dist"))
@@ -97,9 +120,15 @@ def main():
     else:
         prefix = git("rev-parse", "--show-prefix", text=True).strip()  # conference/
         tree = f"{a.ref}:{prefix}" if prefix else a.ref
-        archive = git("archive", "--format=tar", tree)
+        # `git archive <tree>` fails with "current working directory is
+        # untracked" when run from inside the subdirectory it references, so
+        # archive from the repository top level.
+        toplevel = git("rev-parse", "--show-toplevel", text=True).strip()
+        archive = subprocess.run(
+            ["git", "-C", toplevel, "archive", "--format=tar", tree],
+            check=True, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as t:
-            t.extractall(src_dir, filter="data")
+            extract_tree(t, src_dir)
     log(f"sources: {'working tree' if a.worktree else a.ref} ({commit})")
 
     # 2. Installer, pin, docs.
