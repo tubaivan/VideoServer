@@ -44,6 +44,12 @@
     <button id="mute" disabled>Mute</button>
   </div>
 
+  <label>Microphone</label>
+  <select id="mic"></select>
+  <div style="margin-top:.3rem; height:10px; background:#eee; border-radius:5px; overflow:hidden;">
+    <div id="micmeter" style="height:100%; width:0%; background:#4a4;"></div>
+  </div>
+
   <h3>Participants</h3>
   <ul id="participants"></ul>
 
@@ -65,10 +71,61 @@ function send(obj) {
 }
 
 // --- WebRTC -------------------------------------------------------------
+async function listMics() {
+  const sel = $("mic");
+  sel.innerHTML = "";
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    for (const d of devs) {
+      if (d.kind === "audioinput") {
+        const o = document.createElement("option");
+        o.value = d.deviceId;
+        o.textContent = d.label || ("mic " + d.deviceId.slice(0, 8));
+        sel.appendChild(o);
+      }
+    }
+  } catch (e) {}
+}
+
+let meterTimer = null;
+function startMeter() {
+  if (meterTimer) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(micStream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const data = new Uint8Array(an.fftSize);
+    meterTimer = setInterval(() => {
+      an.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const pct = Math.min(100, Math.round(rms * 500));
+      $("micmeter").style.width = pct + "%";
+      $("micmeter").style.background = rms > 0.01 ? "#4a4" : "#c90";
+    }, 100);
+  } catch (e) {}
+}
+
 async function ensureMic() {
   if (micStream) return;
-  micStream = await navigator.mediaDevices.getUserMedia({audio: true});
+  const deviceId = $("mic").value || undefined;
+  // Disable echo cancellation + noise suppression (they over-canceled and
+  // sent silence); keep auto gain control to boost the quiet microphone.
+  const constraints = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: true
+  };
+  if (deviceId) constraints.deviceId = {exact: deviceId};
+  micStream = await navigator.mediaDevices.getUserMedia({audio: constraints});
   micStream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+  startMeter();
 }
 
 function makePeer() {
@@ -124,6 +181,11 @@ function onMessage(msg) {
         o.value = r.name;
         o.textContent = r.name + " (" + r.participants + "/" + r.capacity + ")";
         $("rooms").appendChild(o);
+      }
+      // Auto-join (headless testing / a "join link"): ?room=general
+      if (qp.get("room") && [...$("rooms").options].some(o => o.value === qp.get("room"))) {
+        $("rooms").value = qp.get("room");
+        $("join").click();
       }
       break;
     case "participant.snapshot":
@@ -184,6 +246,9 @@ if (qp.get("server")) $("url").value = qp.get("server");
 else $("url").value = defaultServer;
 if (qp.get("token")) $("token").value = qp.get("token");
 if (qp.get("name")) $("name").value = qp.get("name");
+listMics();
+// Auto-connect (headless testing): ?autoconnect=1
+if (qp.get("autoconnect") === "1") $("connect").click();
 
 $("connect").onclick = async () => {
   const url = $("url").value.trim(), token = $("token").value.trim();

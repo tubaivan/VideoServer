@@ -871,6 +871,10 @@ void WebRtcPeer::do_init() {
     gst_object_unref(bus);
   }
   webrtc_ = gst_element_factory_make("webrtcbin", nullptr);
+  // A browser's WebRTC audio clock drifts slightly vs. GStreamer's; give the
+  // jitter buffers more latency so the drift does not chop the audio (the
+  // default 200 ms is not enough for Chrome/Firefox).
+  g_object_set(webrtc_, "latency", 500u, nullptr);
   gst_bin_add(GST_BIN(pipeline_), webrtc_);
   gst_element_sync_state_with_parent(webrtc_);
 
