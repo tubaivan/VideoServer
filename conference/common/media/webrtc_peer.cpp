@@ -19,6 +19,8 @@
 
 #include "webrtc_peer.hpp"
 
+#include "portal_capture.hpp"
+
 #include <gst/app/gstappsink.h>
 #include <gst/sdp/sdp.h>
 #include <gst/webrtc/webrtc.h>
@@ -632,12 +634,18 @@ GstElement* make_screen_source() {
 #ifdef _WIN32
   GstElement* src = gst_element_factory_make("d3d11screencapturesrc", nullptr);
   if (src) g_object_set(src, "show-cursor", TRUE, nullptr);
+  return src;
 #else
+  // Wayland has no X11 root window to capture: go through the desktop portal.
+  if (is_wayland_session()) {
+    if (GstElement* src = make_wayland_screen_source()) return src;
+    // Fall back to ximagesrc (an XWayland desktop shows X11 windows only).
+  }
   GstElement* src = gst_element_factory_make("ximagesrc", nullptr);
   if (src)
     g_object_set(src, "use-damage", FALSE, "show-pointer", TRUE, nullptr);
-#endif
   return src;
+#endif
 }
 
 }  // namespace

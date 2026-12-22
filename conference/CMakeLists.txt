@@ -96,6 +96,11 @@ pkg_check_modules(GST_SDP IMPORTED_TARGET gstreamer-sdp-1.0)
 # XMPP chat client (Prosody server): libstrophe (C, OpenSSL).
 pkg_check_modules(STROPHE REQUIRED IMPORTED_TARGET libstrophe)
 
+# GIO (GDBus + Unix fd list): the Wayland screen-capture portal. GStreamer
+# already depends on it; declared explicitly so the portal helper links it by
+# name. gio-unix-2.0 adds GUnixFDList (the PipeWire fd from the portal).
+pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0)
+
 if(NOT GST_WEBRTC_FOUND)
   message(WARNING "gstreamer-webrtc-1.0 not found; media targets will be skipped")
 endif()

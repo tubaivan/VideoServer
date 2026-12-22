@@ -34,6 +34,7 @@ add_library(conference-common STATIC
   media/pcm_mixer.cpp
   media/room_compositor.cpp
   media/dtls_policy.cpp
+  media/portal_capture.cpp
 )
 
 target_include_directories(conference-common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -67,7 +68,8 @@ if(GST_WEBRTC_FOUND AND GST_SDP_FOUND)
     PkgConfig::GST_APP
     PkgConfig::GST_WEBRTC
     PkgConfig::GST_SDP
-    PkgConfig::GST_VIDEO)
+    PkgConfig::GST_VIDEO
+    PkgConfig::GIO)
 endif()
 
 # Media-plane DTLS policy (no elliptic curves): every executable that links
