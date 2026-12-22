@@ -19,5 +19,20 @@ add_library(conference-server-lib STATIC server.cpp room_manager.cpp session.cpp
 target_link_libraries(conference-server-lib PUBLIC conference-common)
 target_include_directories(conference-server-lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+# Embed the web client so the WebSocket endpoint can serve it (single source of
+# truth: web/index.html). Generates web_index.hpp in the build dir.
+set(_web_src "${CMAKE_SOURCE_DIR}/web/index.html")
+set(_web_hdr "${CMAKE_CURRENT_BINARY_DIR}/web_index.hpp")
+file(READ "${_web_src}" _web)
+file(WRITE "${_web_hdr}"
+     "// Generated from web/index.html by CMake — do not edit.\n"
+     "#pragma once\n"
+     "namespace conf {\n"
+     "inline constexpr const char* kWebIndexHtml = R\"WEBCLIENT_HTML(\n"
+     "${_web}"
+     ")WEBCLIENT_HTML\";\n"
+     "}  // namespace conf\n")
+target_include_directories(conference-server-lib PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+
 add_executable(conference-server main.cpp)
 target_link_libraries(conference-server PRIVATE conference-server-lib)

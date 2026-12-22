@@ -25,7 +25,7 @@
   <h1>Conference</h1>
 
   <label>Server</label>
-  <input id="url" type="text" value="wss://127.0.0.1:8444">
+  <input id="url" type="text" value="">
   <label>Token (short-lived, from <code>conference-admin web-token issue</code>)</label>
   <input id="token" type="text" autocomplete="off">
   <label>Your name</label>
@@ -177,15 +177,25 @@ function drawParticipants() {
 }
 
 // --- wiring -------------------------------------------------------------
+// Pre-fill from URL params, e.g. ?server=wss://1.2.3.4:8444&token=...&name=me
+const qp = new URLSearchParams(location.search);
+const defaultServer = (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
+if (qp.get("server")) $("url").value = qp.get("server");
+else $("url").value = defaultServer;
+if (qp.get("token")) $("token").value = qp.get("token");
+if (qp.get("name")) $("name").value = qp.get("name");
+
 $("connect").onclick = async () => {
   const url = $("url").value.trim(), token = $("token").value.trim();
   if (!url || !token) { status("need server + token", "err"); return; }
+  status("asking for microphone…");
   try {
     await ensureMic();
   } catch (e) {
     status("microphone: " + e.message, "err");
     return;
   }
+  status("connecting to " + url + " …");
   ws = new WebSocket(url);
   ws.onopen = () => {
     ws.send(token);  // first message: the token
@@ -196,8 +206,8 @@ $("connect").onclick = async () => {
   ws.onmessage = e => {
     try { onMessage(JSON.parse(e.data)); } catch (_) {}
   };
-  ws.onclose = () => {
-    status("disconnected");
+  ws.onclose = e => {
+    status("disconnected" + (e.code !== 1000 ? " (code " + e.code + ")" : ""));
     teardownPeer();
     $("connect").disabled = false;
     $("disconnect").disabled = true;

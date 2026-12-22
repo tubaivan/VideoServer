@@ -301,6 +301,10 @@ bool validate_server_config(std::string_view key, std::string_view value,
     std::uint64_t port = 0;
     if (!parse_u64(value, port) || !is_valid_port(port))
       return reject("control_port must be an integer in 1-65535");
+  } else if (key == "web_port") {
+    std::uint64_t port = 0;
+    if (!parse_u64(value, port) || (port != 0 && !is_valid_port(port)))
+      return reject("web_port must be 0 (disabled) or an integer in 1-65535");
   } else if (key == "bind_ip") {
     std::vector<std::string> ips;
     std::string why;
