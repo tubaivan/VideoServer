@@ -893,3 +893,34 @@ Rule: no GStreamer call that can wait for a streaming thread (state changes,
 pad release, `gst_bin_remove`) while holding a lock that a streaming-thread
 callback also takes. `tests/test_compositor_camera_teardown` removes cameras
 while their frames stream: it deadlocked 3 of 3 runs before the fix.
+
+## Audio mixer with its own clock — 2026-12-23
+
+Browser clients (`web/`) heard choppy audio, their own microphone noise
+included, while the standalone clients did not. The mixer had no clock of its
+own:
+
+- it kept only each participant's latest frame;
+- it emitted a round when a frame arrived, at most once per 20 ms by the
+  wall clock.
+
+With jittery input (a browser on Wi-Fi: frames 15/25/19/21 ms apart), a
+frame arriving under 20 ms after the last round was lost if another came
+before the next. A window with no new frame re-mixed the stale one. Fewer
+than 50 frames/s went out, so the audio was chopped and repeated. GStreamer
+clients pace RTP evenly, which hid it. Raising the jitter buffer `latency`
+to 500 ms did not help: the loss was after the jitter buffer.
+
+Now `PcmMixer` runs a 20 ms clock thread:
+
+- each participant has a sample FIFO;
+- consumption starts at 3 frames buffered (60 ms jitter reserve);
+- an underrun gives that participant silence until the reserve is back;
+- above 6 frames (a sender whose clock runs fast) the oldest frame is
+  dropped, so the delay stays bounded;
+- echo rooms use the same clock;
+- a participant gets frames only after its first audio arrived (its media
+  is up). Earlier pushes would queue in the not-yet-playing appsrc and
+  become a permanent delay.
+
+Tests use `PcmMixer::ManualClock` and `tick()`.

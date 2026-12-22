@@ -104,7 +104,9 @@ int next_value(Endpoint& e) {
 int main() {
   conf::media::GstRuntime rt;  // gst_init
 
-  PcmMixer mixer(/*echo=*/true, /*delay_frames=*/3);
+  // Manual clock: tick() is one 20 ms round. Input is queued; a participant
+  // is consumed once PcmMixer::kPrefill frames are buffered.
+  PcmMixer mixer(/*echo=*/true, /*delay_frames=*/3, PcmMixer::ManualClock{});
   CHECK(mixer.echo());
   Endpoint a = make_endpoint();
   Endpoint b = make_endpoint();
@@ -117,6 +119,7 @@ int main() {
     feed(mixer, "a", static_cast<std::int16_t>(1 + i));
     feed(mixer, "b", static_cast<std::int16_t>(100 + i));
   }
+  for (int i = 0; i < 6; ++i) mixer.tick();
   const int expect_a[] = {0, 0, 0, 1, 2, 3};
   const int expect_b[] = {0, 0, 0, 100, 101, 102};
   for (int i = 0; i < 6; ++i) {
@@ -131,10 +134,52 @@ int main() {
   // Muted: what A says while muted comes back as silence (after the delay).
   mixer.set_muted("a", true);
   for (int i = 0; i < 3; ++i) feed(mixer, "a", 50);
+  for (int i = 0; i < 3; ++i) mixer.tick();
   mixer.set_muted("a", false);
   for (int i = 0; i < 3; ++i) feed(mixer, "a", 60);
+  for (int i = 0; i < 3; ++i) mixer.tick();
   const int expect_a2[] = {4, 5, 6, 0, 0, 0};
   for (int i = 0; i < 6; ++i) CHECK(next_value(a) == expect_a2[i]);
+
+  // Jitter: frames arriving in bursts and gaps (2, 0, 1, 0, 3 ...) still come
+  // out one per tick, in order, with no loss and no repeats once the reserve
+  // is reached; an underrun gives silence, not a repeated frame.
+  {
+    PcmMixer m(/*echo=*/true, /*delay_frames=*/0, PcmMixer::ManualClock{});
+    Endpoint e = make_endpoint();
+    m.add_participant("j", e.src);
+    const int burst[] = {2, 0, 1, 0, 3, 0, 1, 1, 0, 2};  // 10 frames in 10 ticks
+    int sent = 0;
+    for (int t = 0; t < 10; ++t) {
+      for (int k = 0; k < burst[t]; ++k) feed(m, "j", static_cast<std::int16_t>(++sent));
+      m.tick();
+    }
+    for (int t = 0; t < 4; ++t) m.tick();  // drain
+    std::vector<int> got;
+    for (int t = 0; t < 14; ++t) got.push_back(next_value(e));
+    std::vector<int> audio;
+    for (int v : got) if (v > 0) audio.push_back(v);
+    // In order, each once; the reserve may cut the tail at an underrun.
+    for (std::size_t i = 1; i < audio.size(); ++i) CHECK(audio[i] == audio[i - 1] + 1);
+    CHECK(audio.size() >= 8);
+    CHECK(!audio.empty() && audio.front() == 1);
+    m.remove_participant("j");
+    destroy(e);
+  }
+
+  // A sender running fast: the queue stays bounded (oldest frames dropped).
+  {
+    PcmMixer m(/*echo=*/true, /*delay_frames=*/0, PcmMixer::ManualClock{});
+    Endpoint e = make_endpoint();
+    m.add_participant("f", e.src);
+    for (int i = 0; i < 50; ++i) feed(m, "f", static_cast<std::int16_t>(i + 1));
+    m.tick();
+    const int first = next_value(e);
+    // Only the newest kHigh frames were kept: 50 - kHigh + 1.
+    CHECK(first == 50 - static_cast<int>(PcmMixer::kHigh) + 1);
+    m.remove_participant("f");
+    destroy(e);
+  }
 
   mixer.remove_participant("a");
   mixer.remove_participant("b");

@@ -34,8 +34,10 @@ add_library(conference-common STATIC
   media/pcm_mixer.cpp
   media/room_compositor.cpp
   media/dtls_policy.cpp
-  media/portal_capture.cpp
 )
+if(NOT WIN32)  # Wayland screen capture (XDG Desktop Portal)
+  target_sources(conference-common PRIVATE media/portal_capture.cpp)
+endif()
 
 target_include_directories(conference-common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -68,8 +70,10 @@ if(GST_WEBRTC_FOUND AND GST_SDP_FOUND)
     PkgConfig::GST_APP
     PkgConfig::GST_WEBRTC
     PkgConfig::GST_SDP
-    PkgConfig::GST_VIDEO
-    PkgConfig::GIO)
+    PkgConfig::GST_VIDEO)
+  if(NOT WIN32)
+    target_link_libraries(conference-common PUBLIC PkgConfig::GIO)
+  endif()
 endif()
 
 # Media-plane DTLS policy (no elliptic curves): every executable that links
