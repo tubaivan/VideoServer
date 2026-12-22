@@ -15,12 +15,13 @@
 // You should have received a copy of the GNU General Public License along with
 // VideoServer. If not, see <https://www.gnu.org/licenses/>.
 
-// Media-plane DTLS policy (no elliptic curves): the OpenSSL hooks are active,
-// DTLS contexts are restricted to DHE + ffdhe4096, non-DTLS contexts are
-// untouched, a real webrtcbin <-> webrtcbin DTLS-SRTP handshake negotiates
-// DHE with a 4096-bit DH key and RSA-4096 certificates, and a peer whose
-// certificate does not match the SDP a=fingerprint is refused (webrtcbin
-// itself does not check it).
+// Media-plane DTLS policy: the OpenSSL hooks are active, DTLS contexts are
+// restricted to the secure cipher/group set (ECDHE over X25519/P-256 for the
+// web client's browser, plus finite-field DHE/ffdhe4096 for the standalone
+// clients), non-DTLS contexts are untouched, a real webrtcbin <-> webrtcbin
+// DTLS-SRTP handshake negotiates an allowed suite with RSA-4096 certificates,
+// and a peer whose certificate does not match the SDP a=fingerprint is refused
+// (webrtcbin itself does not check it).
 #include "media/dtls_policy.hpp"
 #include "media/gst_runtime.hpp"
 #include "media/webrtc_peer.hpp"
@@ -139,8 +140,12 @@ int main() {
 
   CHECK(dtls_policy::cipher_allowed("DHE-RSA-AES256-GCM-SHA384"));
   CHECK(dtls_policy::cipher_allowed("DHE-RSA-CHACHA20-POLY1305"));
-  CHECK(!dtls_policy::cipher_allowed("ECDHE-RSA-AES256-GCM-SHA384"));
+  CHECK(dtls_policy::cipher_allowed("ECDHE-RSA-AES256-GCM-SHA384"));
+  CHECK(dtls_policy::cipher_allowed("ECDHE-ECDSA-AES256-GCM-SHA384"));
+  CHECK(dtls_policy::cipher_allowed("ECDHE-RSA-CHACHA20-POLY1305"));
+  CHECK(dtls_policy::cipher_allowed("ECDHE-ECDSA-CHACHA20-POLY1305"));
   CHECK(!dtls_policy::cipher_allowed("AES256-GCM-SHA384"));  // RSA transport
+  CHECK(!dtls_policy::cipher_allowed("ECDHE-RSA-AES128-GCM-SHA256"));  // AES-128
   CHECK(!dtls_policy::cipher_allowed(""));
   CHECK(dtls_policy::cipher_allowed("TLS_AES_256_GCM_SHA384"));        // DTLS 1.3
   CHECK(dtls_policy::cipher_allowed("TLS_CHACHA20_POLY1305_SHA256"));
@@ -157,7 +162,9 @@ int main() {
     CHECK_EQ(SSL_CTX_set_cipher_list(ctx, "ALL:!ADH:!LOW:!EXP:!MD5:@STRENGTH"), 1);
     std::string names = cipher_names(ctx);
     std::printf("DTLS ciphers: %s\n", names.c_str());
-    CHECK(names == "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:");
+    CHECK(names == "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+                   "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:"
+                   "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:");
     SSL_CTX_free(ctx);
   }
 
@@ -217,13 +224,13 @@ int main() {
   for (std::size_t i = before; i < hs.size(); ++i) {
     const auto& h = hs[i];
     CHECK(dtls_policy::cipher_allowed(h.cipher));
-    CHECK(h.cipher.rfind("ECDHE", 0) != 0);
     CHECK_EQ(h.peer_cert_type, std::string("RSA"));
     CHECK_EQ(h.peer_cert_bits, dtls_policy::kCertBits);  // not GStreamer's 2048
     if (!h.server) {
       ++clients;
-      CHECK_EQ(h.kx_type, std::string("DH"));
-      CHECK_EQ(h.kx_bits, 4096);
+      // Finite-field DHE (ffdhe4096) or a secure EC curve (X25519 / P-256).
+      CHECK(h.kx_type == "DH" || h.kx_type == "X25519" || h.kx_type == "EC");
+      if (h.kx_type == "DH") CHECK_EQ(h.kx_bits, 4096);
     }
   }
   CHECK(clients >= 1);

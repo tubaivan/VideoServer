@@ -17,7 +17,7 @@
 
 #pragma once
 
-// No-elliptic-curve policy for the media plane (WebRTC DTLS-SRTP).
+// DTLS policy for the media plane (WebRTC DTLS-SRTP).
 //
 // webrtcbin's DTLS runs inside GStreamer's dtls plugin (libgstdtls), which
 // builds its own OpenSSL SSL_CTX with SSL_CTX_set_cipher_list("ALL:...") and
@@ -27,13 +27,16 @@
 //
 // This module interposes SSL_CTX_set_cipher_list: our executables export that
 // symbol (linker --dynamic-list, set up by conference-common), so the plugin's
-// call binds to ours. For DTLS contexts we replace the cipher list with DHE
-// only, restrict groups to ffdhe4096, install ffdhe4096 DH parameters, and add
-// an info callback that records what every handshake negotiated. Non-DTLS
-// contexts are passed through unchanged. RSA_generate_key_ex is interposed
-// too, so GStreamer's auto-generated DTLS certificate is RSA-4096 instead of
-// RSA-2048, and SSL_set_verify to check the peer certificate against the SDP
-// fingerprint (below).
+// call binds to ours. For DTLS contexts we replace the cipher list and restrict
+// groups to the secure set in kGroups (X25519/P-256/ffdhe4096), install
+// ffdhe4096 DH parameters, and add an info callback that records what every
+// handshake negotiated. The control channel (stream TLS) stays strictly no-EC;
+// DTLS allows the secure EC curves a browser needs (the web client), so
+// standalone clients' finite-field DHE and the web client's ECDHE both work.
+// Non-DTLS contexts are passed through unchanged. RSA_generate_key_ex is
+// interposed too, so GStreamer's auto-generated DTLS certificate is RSA-4096
+// instead of RSA-2048, and SSL_set_verify to check the peer certificate against
+// the SDP fingerprint (below; RSA >= 3072 or EC >= 256 accepted).
 //
 // install() verifies that the interposition is actually in effect and throws
 // otherwise (fail closed); GstRuntime calls it before any pipeline exists.
@@ -45,8 +48,13 @@
 
 namespace conf::media::dtls_policy {
 
-// Cipher suites allowed for DTLS 1.2 (finite-field DHE, RSA authentication).
+// Cipher suites allowed for DTLS 1.2. Browsers (the web client) negotiate
+// ECDHE with an ECDSA or RSA certificate, so ECDHE-* is allowed in addition to
+// the finite-field DHE the standalone clients use. All are AES-256-GCM or
+// CHACHA20-POLY1305 (no weak ciphers).
 inline constexpr const char* kCipherList =
+    "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+    "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:"
     "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305";
 
 // Cipher suites allowed for DTLS 1.3 (OpenSSL >= 3.6/4 negotiates it, e.g. the
@@ -55,14 +63,19 @@ inline constexpr const char* kCipherList =
 inline constexpr const char* kCipherSuites13 =
     "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
 
-// Key-exchange group for DTLS (DHE in 1.2, the key share in 1.3).
-inline constexpr const char* kGroups = "ffdhe4096";
+// Key-exchange groups for DTLS (DHE in 1.2, the key share in 1.3). The web
+// client's browser uses ECDHE, so the secure curves X25519 and P-256 are
+// allowed; ffdhe4096 stays for the standalone clients' finite-field DHE. No
+// weak curves (P-192, P-224) are in the list.
+inline constexpr const char* kGroups = "X25519:P-256:ffdhe4096";
 
 // RSA size GStreamer's auto-generated DTLS certificate is raised to (its
 // default is 2048), and the minimum accepted from a peer (as on the control
-// channel).
+// channel). Browsers present an ECDSA certificate instead, so an EC key of at
+// least kMinEcBits (P-256 = 256) is also accepted.
 inline constexpr int kCertBits = 4096;
 inline constexpr int kMinCertBits = 3072;
+inline constexpr int kMinEcBits = 256;
 
 // Verify the interposition is active and prepare the DH parameters. Throws
 // std::runtime_error if the executable does not export the hook (link

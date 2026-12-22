@@ -201,7 +201,9 @@ void info_callback(const SSL* ssl, int where, int /*ret*/) {
   const std::string kx_desc =
       h.kx_type.empty() ? "" : " " + h.kx_type + "/" + std::to_string(h.kx_bits);
   const bool cert_ok =
-      h.peer_cert_type == "RSA" && h.peer_cert_bits >= kMinCertBits;
+      (h.peer_cert_type == "RSA" && h.peer_cert_bits >= kMinCertBits) ||
+      ((h.peer_cert_type == "EC" || h.peer_cert_type == "ECDSA") &&
+       h.peer_cert_bits >= kMinEcBits);
   std::fprintf(stderr, "[dtls] %s %s %s%s peer-cert %s/%d%s%s\n",
                h.server ? "server" : "client", h.version.c_str(),
                h.cipher.c_str(), kx_desc.c_str(), h.peer_cert_type.c_str(),
@@ -446,9 +448,14 @@ bool certificate_matches(const std::string& cert_pem,
   }
   bool ok = false;
   EVP_PKEY* pk = X509_get0_pubkey(cert);
-  if (!pk || !EVP_PKEY_is_a(pk, "RSA") || EVP_PKEY_get_bits(pk) < kMinCertBits) {
-    why = "peer certificate is not RSA >= " + std::to_string(kMinCertBits) +
-          " bits";
+  const bool rsa_ok =
+      pk && EVP_PKEY_is_a(pk, "RSA") && EVP_PKEY_get_bits(pk) >= kMinCertBits;
+  const bool ec_ok =
+      pk && EVP_PKEY_is_a(pk, "EC") && EVP_PKEY_get_bits(pk) >= kMinEcBits;
+  if (!rsa_ok && !ec_ok) {
+    why = "peer certificate key below policy (RSA >= " +
+          std::to_string(kMinCertBits) + " or EC >= " +
+          std::to_string(kMinEcBits) + " bits)";
   } else {
     why = "peer certificate does not match the SDP fingerprint";
     for (const auto& fp : expected) {
