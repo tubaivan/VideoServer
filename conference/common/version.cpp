@@ -19,6 +19,6 @@
 
 namespace conf {
 
-const char* build_version() noexcept { return "1.0.0"; }
+const char* build_version() noexcept { return "1.1.0"; }
 
 }  // namespace conf

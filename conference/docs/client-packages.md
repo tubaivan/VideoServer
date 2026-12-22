@@ -147,8 +147,8 @@ without the key in its name has none (`package.py` adds the bundle only with
 **Linux**, as the normal user. The script asks for sudo:
 
 ```sh
-tar xzf Conference-1.0.0-linux-0cef9961-maria-with-key.tar.gz
-cd Conference-1.0.0-linux-0cef9961-maria-with-key
+tar xzf Conference-1.1.0-linux-0cef9961-maria-with-key.tar.gz
+cd Conference-1.1.0-linux-0cef9961-maria-with-key
 ./install.sh             # asks the server address and the display name
 ```
 

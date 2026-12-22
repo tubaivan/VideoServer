@@ -43,7 +43,7 @@ ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 29 suites pass
 | M8 reliability | not started |
 | **Client packages (2026-12-11)** | **DONE (Windows: wine; Linux: test mode)**: Windows client cross-compiled with mingw (`docs/windows-client.md`); `scripts/win/package.py` (NSIS `setup.exe`, uninstaller, Apps & features) and `scripts/linux/package.py` (sources + `install.sh`, built on the target), optionally with the client bundle inside (`--with-key`, git-ignored output only); installers update an installation for the same server without a bundle (`docs/client-packages.md`) |
 
-Server version string: `1.0.0` (`common/version.cpp`), sent in `welcome`.
+Server version string: `1.1.0` (`common/version.cpp`), sent in `welcome`.
 
 **Deployed on 10.10.0.5** (Ubuntu 22.04: Qt 5.15.3, GStreamer 1.20, Prosody
 0.11/0.12 on Lua 5.2, libstrophe < 0.12): conference-server + Prosody (system
