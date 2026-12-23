@@ -46,6 +46,11 @@
 
   <label>Microphone</label>
   <select id="mic"></select>
+  <div class="row" style="margin-top:.4rem; font-size:.9rem;">
+    <label style="margin:0"><input type="checkbox" id="ns"> Noise suppression</label>
+    <label style="margin:0"><input type="checkbox" id="ec"> Echo cancellation</label>
+    <label style="margin:0"><input type="checkbox" id="agc"> Auto gain</label>
+  </div>
   <div style="margin-top:.3rem; height:10px; background:#eee; border-radius:5px; overflow:hidden;">
     <div id="micmeter" style="height:100%; width:0%; background:#4a4;"></div>
   </div>
@@ -87,11 +92,16 @@ async function listMics() {
   } catch (e) {}
 }
 
-let meterTimer = null;
+let meterTimer = null, meterCtx = null;
+function stopMeter() {
+  if (meterTimer) { clearInterval(meterTimer); meterTimer = null; }
+  if (meterCtx) { meterCtx.close().catch(() => {}); meterCtx = null; }
+}
 function startMeter() {
   if (meterTimer) return;
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    meterCtx = ctx;
     const src = ctx.createMediaStreamSource(micStream);
     const an = ctx.createAnalyser();
     an.fftSize = 1024;
@@ -112,19 +122,53 @@ function startMeter() {
   } catch (e) {}
 }
 
+// Browser audio processing. Defaults: noise suppression + echo cancellation
+// on (speakers in a call need it), auto gain off: AGC raises the gain while
+// nobody speaks and turns the room noise into a loud hiss. Remembered.
+const DSP = {ns: true, ec: true, agc: false};
+for (const k of Object.keys(DSP)) {
+  const v = localStorage.getItem("conf.dsp." + k);
+  if (v !== null) DSP[k] = v === "1";
+}
+
+function micConstraints() {
+  const c = {
+    echoCancellation: $("ec").checked,
+    noiseSuppression: $("ns").checked,
+    autoGainControl: $("agc").checked
+  };
+  const deviceId = $("mic").value || undefined;
+  if (deviceId) c.deviceId = {exact: deviceId};
+  return c;
+}
+
 async function ensureMic() {
   if (micStream) return;
-  const deviceId = $("mic").value || undefined;
-  // Disable echo cancellation + noise suppression (they over-canceled and
-  // sent silence); keep auto gain control to boost the quiet microphone.
-  const constraints = {
-    echoCancellation: false,
-    noiseSuppression: false,
-    autoGainControl: true
-  };
-  if (deviceId) constraints.deviceId = {exact: deviceId};
-  micStream = await navigator.mediaDevices.getUserMedia({audio: constraints});
+  micStream = await navigator.mediaDevices.getUserMedia({audio: micConstraints()});
   micStream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+  startMeter();
+}
+
+// A processing option or the microphone changed: capture again and swap the
+// track in the running call (no renegotiation).
+async function restartMic() {
+  if (!micStream) return;
+  let fresh;
+  try {
+    fresh = await navigator.mediaDevices.getUserMedia({audio: micConstraints()});
+  } catch (e) {
+    status("microphone: " + e.message, "err");
+    return;
+  }
+  const track = fresh.getAudioTracks()[0];
+  track.enabled = !muted;
+  if (pc) {
+    for (const s of pc.getSenders())
+      if (s.track && s.track.kind === "audio") await s.replaceTrack(track);
+  }
+  micStream.getTracks().forEach(t => t.stop());
+  micStream = fresh;
+  stopMeter();
   startMeter();
 }
 
@@ -247,6 +291,14 @@ else $("url").value = defaultServer;
 if (qp.get("token")) $("token").value = qp.get("token");
 if (qp.get("name")) $("name").value = qp.get("name");
 listMics();
+for (const k of Object.keys(DSP)) {
+  $(k).checked = DSP[k];
+  $(k).onchange = () => {
+    localStorage.setItem("conf.dsp." + k, $(k).checked ? "1" : "0");
+    restartMic();
+  };
+}
+$("mic").onchange = () => restartMic();
 // Auto-connect (headless testing): ?autoconnect=1
 if (qp.get("autoconnect") === "1") $("connect").click();
 
