@@ -924,3 +924,41 @@ Now `PcmMixer` runs a 20 ms clock thread:
   become a permanent delay.
 
 Tests use `PcmMixer::ManualClock` and `tick()`.
+
+
+## Web client chat: XMPP over WebSocket, forwarded by the server — 2026-12-25
+
+The web client (browser, audio only) gets the same chat as the desktop client:
+the same MUC rooms, history and private messages. The browser cannot reach
+Prosody itself:
+
+- a browser has no raw TCP (port 5222); it speaks XMPP only over WebSocket
+  (RFC 7395), which needs Prosody's `mod_websocket` on HTTP(S);
+- browser TLS has no ffdhe4096 (only X25519 / P-256 / P-384), so a direct
+  connection would mean an elliptic-curve TLS listener on Prosody, a second
+  certificate prompt in the browser and an anonymous chat port open to the
+  whole network.
+
+So conference-server forwards it:
+
+- Prosody: `mod_websocket` on **127.0.0.1:5280 only**, plain HTTP (loopback;
+  `consider_websocket_secure`), no HTTPS listener. Port 5222 and its no-EC
+  TLS are unchanged. Nothing new is reachable from the network.
+- A web session (already logged in with a web token) gets a one-time
+  **ticket** in `welcome.chat` (32 random bytes, 60 s, same address, single
+  use). The browser opens `wss://<server>:<web_port>/xmpp?ticket=...` on the
+  web endpoint (the TLS it already accepted). The server checks the ticket
+  *before* the WebSocket handshake (403 otherwise), connects to Prosody
+  (502 if it is down), then copies frames both ways unchanged. Web chat is
+  thus gated by the web token, not only by the network.
+- Each web user has a second connection, which also counts against
+  `max_clients`. A hello on the main session issues a fresh ticket, so the
+  page reconnects the chat without logging in again.
+- Every stanza from the browser carries `xmlns="jabber:client"`: over
+  WebSocket there is no stream-level default namespace, and Prosody closes
+  the stream (`unsupported-stanza-type`) otherwise.
+- Test: `test_web_chat`. It runs a real Prosody, the server's web endpoint,
+  a WSS "browser" speaking XMPP through the forwarding, and a native
+  libstrophe client in the same room. It checks messages both ways, refused
+  and reused tickets, and leaving.
+

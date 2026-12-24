@@ -332,6 +332,11 @@ bool validate_server_config(std::string_view key, std::string_view value,
     std::uint64_t port = 0;
     if (!parse_u64(value, port) || !is_valid_port(port))
       return reject("xmpp_port must be an integer in 1-65535");
+  } else if (key == "xmpp_ws_port") {
+    // Prosody's WebSocket port on 127.0.0.1, for the web client's chat.
+    std::uint64_t port = 0;
+    if (!parse_u64(value, port) || (port != 0 && !is_valid_port(port)))
+      return reject("xmpp_ws_port must be 0 (no web chat) or an integer in 1-65535");
   } else if (key == "xmpp_host") {
     // Empty = clients use the address they reached conference-server on.
     if (!value.empty() && !is_valid_ip(value) && !is_valid_hostname(value))

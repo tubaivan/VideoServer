@@ -52,6 +52,9 @@ struct ServerSettings {
   std::string xmpp_muc_domain;   // e.g. "rooms.conference.lan"
   std::uint16_t xmpp_port = 5222;
   std::string xmpp_host;         // empty = same address as conference-server
+  // Prosody's XMPP-over-WebSocket port on 127.0.0.1 (mod_websocket). The web
+  // endpoint forwards wss://<server>:<web_port>/xmpp there. 0 = no web chat.
+  std::uint16_t xmpp_ws_port = 5280;
 
   // Effective I/O worker thread count (io_threads, or auto when 0).
   std::size_t effective_thread_count() const {

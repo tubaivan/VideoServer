@@ -25,12 +25,16 @@
 # - TLS: the conference server's RSA certificate, TLS 1.3 only, key exchange
 #   ffdhe4096 only, no elliptic curves (see docs/decisions.md). Encryption is
 #   required; server-to-server federation is disabled.
+# - Web client chat: XMPP over WebSocket (mod_websocket) on 127.0.0.1 only,
+#   plain HTTP (loopback). conference-server forwards browsers that logged in
+#   with a web token to it (wss://<server>:<web_port>/xmpp); nothing new is
+#   reachable from the network. --http-port 0 disables it.
 #
 # Usage:
 #   gen_prosody_config.sh --out FILE --cert CRT --key KEY --data DIR
 #                         [--interfaces "10.10.0.5,192.168.88.10"]
 #                         [--domain conference.lan] [--muc rooms.conference.lan]
-#                         [--port 5222] [--log FILE|console]
+#                         [--port 5222] [--http-port 5280] [--log FILE|console]
 #
 # Production (Debian prosody package, runs as user 'prosody'):
 #   sudo install -o root -g prosody -m 640 certs/server.crt certs/server.key \
@@ -51,6 +55,7 @@ INTERFACES="127.0.0.1"
 DOMAIN="conference.lan"
 MUC=""
 PORT="5222"
+HTTP_PORT="5280"
 
 usage() { sed -n '/^# Usage:/,/^# Production/p' "$0" | sed 's/^# \{0,1\}//' | head -n -1; exit 2; }
 
@@ -64,6 +69,7 @@ while [ $# -gt 0 ]; do
     --domain) DOMAIN="$2"; shift 2 ;;
     --muc) MUC="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
+    --http-port) HTTP_PORT="$2"; shift 2 ;;
     --log) LOG="$2"; shift 2 ;;
     --system) SYSTEM=1; shift ;;
     -h|--help) usage ;;
@@ -78,6 +84,7 @@ for v in "$CERT" "$KEY" "$DATA" "$INTERFACES" "$DOMAIN" "$MUC" "$LOG"; do
   case "$v" in *\"*|*\\*|*$'\n'*) echo "invalid character in: $v" >&2; exit 2 ;; esac
 done
 case "$PORT" in ''|*[!0-9]*) echo "invalid port: $PORT" >&2; exit 2 ;; esac
+case "$HTTP_PORT" in ''|*[!0-9]*) echo "invalid http port: $HTTP_PORT" >&2; exit 2 ;; esac
 
 # The key must be RSA >= 3072 (same policy as the conference server).
 BITS="$(openssl pkey -in "$KEY" -noout -text 2>/dev/null | sed -n 's/.*Private-Key: (\([0-9]*\) bit.*/\1/p' | head -1)"
@@ -131,6 +138,21 @@ c2s_interfaces = { $ifaces_lua}
 s2s_ports = { }
 c2s_require_encryption = true
 allow_unencrypted_plain_auth = false
+EOF
+if [ "$HTTP_PORT" != 0 ]; then
+cat <<EOF
+
+-- Web client chat: XMPP over WebSocket, loopback only, plain HTTP. Only
+-- conference-server connects here (it forwards browsers that logged in with a
+-- web token), so the loopback hop counts as secure. No HTTPS listener.
+http_ports = { $HTTP_PORT }
+http_interfaces = { "127.0.0.1" }
+https_ports = { }
+https_interfaces = { "127.0.0.1" }
+consider_websocket_secure = true
+EOF
+fi
+cat <<EOF
 
 -- TLS 1.3 only, ffdhe4096 key exchange, RSA certificate: no elliptic curves.
 ssl = {
@@ -144,6 +166,9 @@ ssl = {
 VirtualHost "$DOMAIN"
   authentication = "anonymous"
   allow_anonymous_s2s = false
+EOF
+[ "$HTTP_PORT" != 0 ] && echo '  modules_enabled = { "websocket" }'
+cat <<EOF
   ssl = {
     certificate = "$CERT";
     key = "$KEY";
@@ -176,4 +201,4 @@ if [ "$SYSTEM" = 1 ] && getent group prosody >/dev/null 2>&1; then
   chmod 640 "$OUT"
 fi
 
-echo "wrote $OUT (domain $DOMAIN, muc $MUC, port $PORT, interfaces $INTERFACES)"
+echo "wrote $OUT (domain $DOMAIN, muc $MUC, port $PORT, interfaces $INTERFACES, websocket 127.0.0.1:$HTTP_PORT)"

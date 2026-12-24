@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later
-     Copyright (C) 2026 Ivan Stoev — VideoServer web client (audio only). -->
+     Copyright (C) 2026 Ivan Stoev — VideoServer web client (audio + chat). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -19,6 +19,15 @@
   ul { list-style: none; padding: 0; }
   li { padding: .2rem 0; }
   .muted { color: #999; }
+  #chatlog { height: 16rem; overflow-y: auto; border: 1px solid #ccc; border-radius: 4px; padding: .3rem .5rem; background: #fafafa; font-size: .95rem; }
+  #chatlog div { padding: .1rem 0; word-wrap: break-word; }
+  #chatlog .hist { color: #888; }
+  #chatlog .priv { color: #a05000; }
+  #chatlog .sys { color: #888; font-style: italic; }
+  #chatlog .time { color: #aaa; font-size: .8rem; margin-right: .3rem; }
+  #chatlog .who { font-weight: 600; margin-right: .3rem; }
+  #chatto { flex: 0 0 auto; }
+  #chatmsg { flex: 1 1 12rem; }
 </style>
 </head>
 <body>
@@ -57,6 +66,14 @@
 
   <h3>Participants</h3>
   <ul id="participants"></ul>
+
+  <h3>Chat <span id="chatstate" class="muted" style="font-size:.8rem; font-weight:normal;"></span></h3>
+  <div id="chatlog"></div>
+  <div class="row">
+    <select id="chatto" title="To"><option value="">everyone</option></select>
+    <input id="chatmsg" type="text" autocomplete="off" placeholder="Message" maxlength="2000" disabled>
+    <button id="chatsend" disabled>Send</button>
+  </div>
 
   <audio id="audio" autoplay></audio>
 
@@ -213,10 +230,17 @@ function onMessage(msg) {
   const p = msg.payload || {};
   switch (msg.type) {
     case "welcome":
-      status("connected as " + (p.name || "?"), "on");
-      $("join").disabled = false;
-      $("mute").disabled = false;
-      send({type: "room.list"});
+      // Also the answer to a repeated hello (fresh chat ticket): set up the
+      // page only on the first one.
+      if (!welcomed) {
+        welcomed = true;
+        status("connected as " + (p.name || "?"), "on");
+        $("join").disabled = false;
+        $("mute").disabled = false;
+        send({type: "room.list"});
+      }
+      myName = p.name || $("name").value;
+      if (p.chat && p.chat.ticket) chat.connect(p.chat, myName);
       break;
     case "room.list":
       $("rooms").innerHTML = "";
@@ -282,6 +306,261 @@ function drawParticipants() {
   }
 }
 
+// --- chat: XMPP over WebSocket (RFC 7395) ---------------------------------
+// The server forwards wss://<server>/xmpp?ticket=... to its Prosody, so the
+// browser is an ordinary anonymous occupant of the room's MUC (same rooms,
+// history and private messages as the desktop client). The ticket comes in
+// welcome.chat and is single-use: a dropped chat asks for a new one with a
+// fresh hello.
+const NS = {
+  framing: "urn:ietf:params:xml:ns:xmpp-framing",
+  sasl: "urn:ietf:params:xml:ns:xmpp-sasl",
+  bind: "urn:ietf:params:xml:ns:xmpp-bind",
+  muc: "http://jabber.org/protocol/muc",
+  mucUser: "http://jabber.org/protocol/muc#user",
+  delay: "urn:xmpp:delay"
+};
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}[c]));
+let welcomed = false, myName = "";
+
+const chat = {
+  sock: null, cfg: null, nick: "", baseNick: "", ready: false,
+  room: "",          // wanted MUC room (= conference room), "" = none
+  joined: "",        // room we are in
+  occupants: new Set(),
+  retry: null,
+
+  connect(cfg, nick) {
+    if (this.sock) return;  // already connected or connecting
+    this.cfg = cfg;
+    this.baseNick = nick;
+    const base = $("url").value.trim().replace(/\/+$/, "");
+    const url = base + (cfg.ws || "/xmpp") + "?ticket=" + encodeURIComponent(cfg.ticket);
+    this.state("connecting…");
+    const sock = new WebSocket(url, "xmpp");
+    this.sock = sock;
+    sock.onopen = () => this.open();
+    sock.onmessage = e => this.frame(e.data);
+    sock.onclose = () => {
+      if (this.sock !== sock) return;
+      this.sock = null;
+      this.ready = false;
+      this.joined = "";
+      this.occupants.clear();
+      this.drawTo();
+      this.enable(false);
+      this.state("disconnected");
+      // Still logged in: a new hello brings a new ticket.
+      if (ws && ws.readyState === 1 && !this.retry)
+        this.retry = setTimeout(() => {
+          this.retry = null;
+          if (ws && ws.readyState === 1 && !this.sock)
+            send({type: "hello", payload: {name: $("name").value}});
+        }, 3000);
+    };
+  },
+
+  close() {
+    if (this.retry) { clearTimeout(this.retry); this.retry = null; }
+    const sock = this.sock;
+    this.sock = null;
+    this.ready = false;
+    this.joined = "";
+    this.room = "";
+    this.occupants.clear();
+    this.drawTo();
+    this.enable(false);
+    this.state("");
+    if (sock) {
+      try { if (sock.readyState === 1) sock.send('<close xmlns="' + NS.framing + '"/>'); } catch (_) {}
+      sock.close();
+    }
+  },
+
+  raw(x) { if (this.sock && this.sock.readyState === 1) this.sock.send(x); },
+  open() { this.raw('<open xmlns="' + NS.framing + '" to="' + esc(this.cfg.domain) + '" version="1.0"/>'); },
+  state(t) { $("chatstate").textContent = t ? "(" + t + ")" : ""; },
+  enable(on) { $("chatmsg").disabled = !on; $("chatsend").disabled = !on; },
+  jid(room) { return room + "@" + this.cfg.muc; },
+
+  frame(data) {
+    let el;
+    try { el = new DOMParser().parseFromString(data, "text/xml").documentElement; }
+    catch (_) { return; }
+    if (!el || el.getElementsByTagName("parsererror").length) return;
+    switch (el.localName) {
+      case "features":
+        if (el.getElementsByTagNameNS(NS.sasl, "mechanisms").length) {
+          this.raw('<auth xmlns="' + NS.sasl + '" mechanism="ANONYMOUS"/>');
+        } else if (el.getElementsByTagNameNS(NS.bind, "bind").length) {
+          this.raw('<iq xmlns="jabber:client" type="set" id="bind1"><bind xmlns="' + NS.bind + '"/></iq>');
+        }
+        break;
+      case "success": this.open(); break;  // restart the stream after SASL
+      case "failure": this.state("login refused"); break;
+      case "iq":
+        if (el.getAttribute("id") === "bind1" && el.getAttribute("type") === "result") {
+          this.ready = true;
+          this.state("connected");
+          this.raw('<presence xmlns="jabber:client"/>');
+          if (this.room) this.join(this.room);
+        } else if (el.getAttribute("type") === "get" || el.getAttribute("type") === "set") {
+          // Unknown request (ping, disco…): answer so the server is happy.
+          const id = esc(el.getAttribute("id") || ""), from = esc(el.getAttribute("from") || "");
+          if (el.getElementsByTagNameNS("urn:xmpp:ping", "ping").length)
+            this.raw('<iq xmlns="jabber:client" type="result" id="' + id + '" to="' + from + '"/>');
+          else
+            this.raw('<iq xmlns="jabber:client" type="error" id="' + id + '" to="' + from + '"><error type="cancel">' +
+                     '<service-unavailable xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error></iq>');
+        }
+        break;
+      case "presence": this.presence(el); break;
+      case "message": this.message(el); break;
+      case "close": this.sock && this.sock.close(); break;
+    }
+  },
+
+  // Enter the conference room's chat (or remember it until we are ready).
+  join(room) {
+    if (this.joined && this.joined !== room) this.leave();
+    this.room = room;
+    if (!this.ready || this.joined === room) return;
+    this.nick = this.baseNick;
+    this.sendJoin();
+  },
+  sendJoin() {
+    this.raw('<presence xmlns="jabber:client" to="' + esc(this.jid(this.room) + "/" + this.nick) + '">' +
+             '<x xmlns="' + NS.muc + '"><history maxstanzas="50"/></x></presence>');
+  },
+  leave() {
+    if (this.joined)
+      this.raw('<presence xmlns="jabber:client" type="unavailable" to="' + esc(this.jid(this.joined) + "/" + this.nick) + '"/>');
+    this.room = "";
+    this.joined = "";
+    this.occupants.clear();
+    this.drawTo();
+    this.enable(false);
+  },
+
+  presence(el) {
+    const from = el.getAttribute("from") || "";
+    const slash = from.indexOf("/");
+    if (slash < 0) return;
+    const roomJid = from.slice(0, slash), who = from.slice(slash + 1);
+    if (!this.room || roomJid !== this.jid(this.room)) return;
+    const type = el.getAttribute("type") || "";
+    if (type === "error") {
+      // Nick taken (409): try "name (2)", "name (3)"… like the desktop client.
+      if (el.getElementsByTagName("conflict").length && !this.joined) {
+        const m = /^(.*) \((\d+)\)$/.exec(this.nick);
+        this.nick = m ? m[1] + " (" + (Number(m[2]) + 1) + ")" : this.nick + " (2)";
+        this.sendJoin();
+      } else {
+        this.line("sys", "", "chat: cannot join " + this.room);
+      }
+      return;
+    }
+    const self = [...el.getElementsByTagNameNS(NS.mucUser, "status")]
+      .some(s => s.getAttribute("code") === "110");
+    if (type === "unavailable") {
+      this.occupants.delete(who);
+      if (self) { this.joined = ""; this.enable(false); }
+    } else {
+      this.occupants.add(who);
+      if (self) {
+        this.nick = who;
+        this.joined = this.room;
+        this.enable(true);
+        this.line("sys", "", "chat: in " + this.room + " as " + who);
+      }
+    }
+    this.drawTo();
+  },
+
+  message(el) {
+    const bodyEl = el.getElementsByTagName("body")[0];
+    if (!bodyEl) return;
+    const from = el.getAttribute("from") || "", type = el.getAttribute("type") || "";
+    const slash = from.indexOf("/");
+    const roomJid = slash < 0 ? from : from.slice(0, slash);
+    const who = slash < 0 ? "" : from.slice(slash + 1);
+    if (!this.joined || roomJid !== this.jid(this.joined)) return;
+    const delay = el.getElementsByTagNameNS(NS.delay, "delay")[0];
+    const when = delay ? new Date(delay.getAttribute("stamp")) : new Date();
+    if (type === "groupchat") {
+      if (!who) return;  // room subject / notices
+      this.line(delay ? "hist" : "", who, bodyEl.textContent, when);
+    } else if (type === "chat") {
+      this.line("priv", who + " → you", bodyEl.textContent, when);
+    }
+  },
+
+  say(text, to) {
+    if (!this.joined || !text) return;
+    if (to) {
+      this.raw('<message xmlns="jabber:client" type="chat" to="' + esc(this.jid(this.joined) + "/" + to) + '"><body>' +
+               esc(text) + '</body><x xmlns="' + NS.mucUser + '"/></message>');
+      this.line("priv", "you → " + to, text);  // not echoed back by the room
+    } else {
+      this.raw('<message xmlns="jabber:client" type="groupchat" to="' + esc(this.jid(this.joined)) + '"><body>' +
+               esc(text) + "</body></message>");  // the room echoes it back
+    }
+  },
+
+  line(cls, who, text, when) {
+    const log = $("chatlog");
+    const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    const d = document.createElement("div");
+    if (cls) d.className = cls;
+    const t = document.createElement("span");
+    t.className = "time";
+    const w = when instanceof Date && !isNaN(when) ? when : new Date();
+    t.textContent = w.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    d.appendChild(t);
+    if (who) {
+      const n = document.createElement("span");
+      n.className = "who";
+      n.textContent = who + ":";
+      d.appendChild(n);
+    }
+    d.appendChild(document.createTextNode(text));
+    log.appendChild(d);
+    if (stick) log.scrollTop = log.scrollHeight;
+  },
+
+  // Recipient list: everyone + the other occupants (private messages).
+  drawTo() {
+    const sel = $("chatto"), cur = sel.value;
+    sel.innerHTML = '<option value="">everyone</option>';
+    for (const n of [...this.occupants].sort()) {
+      if (n === this.nick) continue;
+      const o = document.createElement("option");
+      o.value = n;
+      o.textContent = n;
+      sel.appendChild(o);
+    }
+    sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
+  }
+};
+
+function sendChat() {
+  const text = $("chatmsg").value.trim();
+  if (!text) return;
+  chat.say(text, $("chatto").value);
+  $("chatmsg").value = "";
+}
+$("chatsend").onclick = sendChat;
+$("chatmsg").onkeydown = e => { if (e.key === "Enter") sendChat(); };
+
+// Keep the XMPP stream alive (Prosody closes idle ones; WebSocket has no
+// whitespace pings): a ping every 60 s.
+setInterval(() => {
+  if (chat.ready)
+    chat.raw('<iq xmlns="jabber:client" type="get" id="ping' + Date.now() + '" to="' +
+             esc(chat.cfg.domain) + '"><ping xmlns="urn:xmpp:ping"/></iq>');
+}, 60000);
+
 // --- wiring -------------------------------------------------------------
 // Pre-fill from URL params, e.g. ?server=wss://1.2.3.4:8444&token=...&name=me
 const qp = new URLSearchParams(location.search);
@@ -299,8 +578,6 @@ for (const k of Object.keys(DSP)) {
   };
 }
 $("mic").onchange = () => restartMic();
-// Auto-connect (headless testing): ?autoconnect=1
-if (qp.get("autoconnect") === "1") $("connect").click();
 
 $("connect").onclick = async () => {
   const url = $("url").value.trim(), token = $("token").value.trim();
@@ -325,6 +602,8 @@ $("connect").onclick = async () => {
   };
   ws.onclose = e => {
     status("disconnected" + (e.code !== 1000 ? " (code " + e.code + ")" : ""));
+    welcomed = false;
+    chat.close();
     teardownPeer();
     $("connect").disabled = false;
     $("disconnect").disabled = true;
@@ -343,12 +622,14 @@ $("join").onclick = () => {
   if (!room) return;
   if (!pc) makePeer();  // mic already captured at connect
   send({type: "room.join", payload: {room}});
+  chat.join(room);
   $("join").disabled = true;
   $("leave").disabled = false;
 };
 
 $("leave").onclick = () => {
   send({type: "room.leave"});
+  chat.leave();
   teardownPeer();
   participants = []; drawParticipants();
   $("join").disabled = false;
@@ -364,6 +645,9 @@ $("mute").onclick = () => {
 
 // keepalive: the server closes a connection idle for ~13 s.
 setInterval(() => { if (ws && ws.readyState === 1) send({type: "ping"}); }, 4000);
+
+// Auto-connect (headless testing): ?autoconnect=1
+if (qp.get("autoconnect") === "1") $("connect").click();
 </script>
 </body>
 </html>

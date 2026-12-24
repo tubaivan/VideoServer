@@ -72,6 +72,10 @@ std::string make_session_id() {
   return std::string("sess-") + hex;
 }
 
+constexpr auto kChatTicketTtl = std::chrono::seconds(60);
+// Largest XMPP stanza forwarded either way (history, vCards are small).
+constexpr std::size_t kChatMaxMessage = 1 << 20;
+
 std::atomic<bool> g_verbose{false};
 
 std::string now_ms() {
@@ -205,6 +209,106 @@ boost::asio::awaitable<void> ws_writer(std::shared_ptr<WsConn> conn,
     co_await q->timer.async_wait(
         boost::asio::redirect_error(boost::asio::use_awaitable, ec));
   }
+}
+
+// Forward one browser WebSocket (already authorized by a chat ticket, not yet
+// accepted) to Prosody's XMPP-over-WebSocket endpoint on 127.0.0.1:`port`.
+// Frames are copied unchanged both ways (text stays text); either side
+// closing closes both.
+boost::asio::awaitable<void> xmpp_proxy(
+    std::shared_ptr<WsConn> conn,
+    boost::beast::http::request<boost::beast::http::string_body> req,
+    std::string peer, std::string domain, std::uint16_t port) {
+  namespace beast = boost::beast;
+  namespace websocket = beast::websocket;
+  using Upstream = websocket::stream<beast::tcp_stream>;
+  const auto ex = co_await boost::asio::this_coro::executor;
+  boost::system::error_code ec;
+
+  // Upstream first, so a missing Prosody is a clean HTTP error to the browser.
+  auto up = std::make_shared<Upstream>(ex);
+  beast::get_lowest_layer(*up).expires_after(std::chrono::seconds(10));
+  co_await beast::get_lowest_layer(*up).async_connect(
+      boost::asio::ip::tcp::endpoint(boost::asio::ip::address_v4::loopback(), port),
+      boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  websocket::response_type up_res;
+  if (!ec) {
+    up->set_option(websocket::stream_base::decorator([](websocket::request_type& r) {
+      r.set(beast::http::field::sec_websocket_protocol, "xmpp");
+    }));
+    // Host = the XMPP domain: Prosody serves mod_websocket on that host.
+    co_await up->async_handshake(up_res, domain, "/xmpp-websocket",
+        boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  }
+  if (ec) {
+    log("web chat " + peer + ": cannot reach the chat server on 127.0.0.1:" +
+        std::to_string(port) + " (" + ec.message() + ")");
+    beast::http::response<beast::http::string_body> res{
+        beast::http::status::bad_gateway, req.version()};
+    res.set(beast::http::field::content_type, "text/plain");
+    res.body() = "chat server unavailable\n";
+    res.prepare_payload();
+    co_await beast::http::async_write(conn->ws.next_layer(), res,
+        boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    co_return;
+  }
+  beast::get_lowest_layer(*up).expires_never();
+  up->set_option(websocket::stream_base::timeout::suggested(beast::role_type::client));
+  up->read_message_max(kChatMaxMessage);
+
+  // Browser side: answer with the "xmpp" subprotocol (RFC 7395); ping it so a
+  // vanished browser is noticed (XMPP over WebSocket has no whitespace pings).
+  conn->ws.set_option(websocket::stream_base::decorator([](websocket::response_type& r) {
+    r.set(beast::http::field::sec_websocket_protocol, "xmpp");
+  }));
+  websocket::stream_base::timeout t{};
+  t.handshake_timeout = std::chrono::seconds(10);
+  t.idle_timeout = std::chrono::seconds(60);
+  t.keep_alive_pings = true;
+  conn->ws.set_option(t);
+  conn->ws.read_message_max(kChatMaxMessage);
+  co_await conn->ws.async_accept(
+      req, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+  if (ec) {
+    log("web chat handshake failed: " + peer + " (" + ec.message() + ")");
+    beast::get_lowest_layer(*up).close();
+    co_return;
+  }
+  log("web chat " + peer + " connected to the chat server");
+
+  auto close_both = [conn, up] {
+    boost::system::error_code ignored;
+    beast::get_lowest_layer(conn->ws).close(ignored);
+    beast::get_lowest_layer(*up).close();
+  };
+  // Prosody -> browser, in its own coroutine on this strand (one reader and
+  // one writer per stream at a time, as Beast requires).
+  boost::asio::co_spawn(
+      ex,
+      [conn, up, close_both]() -> boost::asio::awaitable<void> {
+        for (;;) {
+          beast::flat_buffer b;
+          boost::system::error_code e;
+          co_await up->async_read(b, boost::asio::redirect_error(boost::asio::use_awaitable, e));
+          if (e) break;
+          conn->ws.text(up->got_text());
+          co_await conn->ws.async_write(b.data(), boost::asio::redirect_error(boost::asio::use_awaitable, e));
+          if (e) break;
+        }
+        close_both();
+      },
+      boost::asio::detached);
+  // Browser -> Prosody.
+  for (;;) {
+    beast::flat_buffer b;
+    co_await conn->ws.async_read(b, boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    if (ec) break;
+    up->text(conn->ws.got_text());
+    co_await up->async_write(b.data(), boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+    if (ec) break;
+  }
+  close_both();
+  log("web chat " + peer + " closed");
 }
 
 }  // namespace
@@ -430,6 +534,35 @@ std::optional<int> ConferenceServer::authorize_peer(
     return std::nullopt;
   }
   return id;
+}
+
+std::string ConferenceServer::issue_chat_ticket(int client_id,
+                                                const std::string& ip) {
+  unsigned char rnd[32];
+  if (RAND_bytes(rnd, sizeof(rnd)) != 1)
+    throw std::runtime_error("RAND_bytes failed (chat ticket)");
+  char hex[sizeof(rnd) * 2 + 1] = {0};
+  for (std::size_t i = 0; i < sizeof(rnd); ++i)
+    std::snprintf(hex + i * 2, 3, "%02x", rnd[i]);
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lk(tickets_mutex_);
+  for (auto it = chat_tickets_.begin(); it != chat_tickets_.end();)
+    it = it->second.expires < now ? chat_tickets_.erase(it) : std::next(it);
+  chat_tickets_[hex] = ChatTicket{client_id, ip, now + kChatTicketTtl};
+  return hex;
+}
+
+bool ConferenceServer::redeem_chat_ticket(const std::string& ticket,
+                                          const std::string& ip,
+                                          int& client_id) {
+  std::lock_guard<std::mutex> lk(tickets_mutex_);
+  auto it = chat_tickets_.find(ticket);
+  if (it == chat_tickets_.end()) return false;
+  const ChatTicket t = it->second;
+  chat_tickets_.erase(it);  // once, whatever the outcome
+  if (t.expires < std::chrono::steady_clock::now() || t.ip != ip) return false;
+  client_id = t.client_id;
+  return true;
 }
 
 std::optional<int> ConferenceServer::authorize_token(const std::string& ip,
@@ -686,6 +819,40 @@ boost::asio::awaitable<void> ConferenceServer::handle_ws_connection(
     co_return;
   }
 
+  // Chat: /xmpp?ticket=<one-time ticket from this browser's welcome> is
+  // forwarded to Prosody's WebSocket on 127.0.0.1.
+  {
+    const std::string_view target(req.target().data(), req.target().size());
+    const std::string_view path = target.substr(0, target.find('?'));
+    if (path == "/xmpp") {
+      std::string ticket;
+      const auto q = target.find("?ticket=");
+      if (q != std::string_view::npos) ticket = std::string(target.substr(q + 8));
+      int chat_client = 0;
+      if (settings_.xmpp_domain.empty() || settings_.xmpp_ws_port == 0 ||
+          !redeem_chat_ticket(ticket, peer_ip, chat_client)) {
+        log("web chat REJECTED " + peer_ip +
+            (settings_.xmpp_ws_port == 0 || settings_.xmpp_domain.empty()
+                 ? " (web chat disabled)"
+                 : " (unknown, used or expired ticket)"));
+        beast::http::response<beast::http::string_body> res{
+            beast::http::status::forbidden, req.version()};
+        res.set(beast::http::field::content_type, "text/plain");
+        res.body() = "forbidden\n";
+        res.prepare_payload();
+        co_await beast::http::async_write(conn->ws.next_layer(), res,
+            boost::asio::redirect_error(boost::asio::use_awaitable, ec));
+        co_return;
+      }
+      log("web chat " + peer_ip + " (client " + std::to_string(chat_client) +
+          ")");
+      co_await xmpp_proxy(conn, std::move(req),
+                          peer_ip + " client " + std::to_string(chat_client),
+                          settings_.xmpp_domain, settings_.xmpp_ws_port);
+      co_return;
+    }
+  }
+
   // WebSocket handshake (the upgrade request was already read above).
   conn->ws.accept(req, ec);
   if (ec) {
@@ -729,6 +896,7 @@ boost::asio::awaitable<void> ConferenceServer::handle_ws_connection(
   const std::string session_id = make_session_id();
   Session session(*this, session_id, *client_id, peer_ip,
                   [queue](std::string_view s) { queue->push(std::string(s)); });
+  session.set_web(true);
   room_manager_.register_participant(
       session_id, peer_ip, *client_id,
       [queue](const Message& m) { queue->push(m.serialize()); });

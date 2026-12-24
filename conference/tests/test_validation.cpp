@@ -128,6 +128,10 @@ int main() {
   CHECK(validate_server_config("xmpp_muc_domain", "rooms.conference.lan", err));
   CHECK(validate_server_config("xmpp_port", "5222", err));
   CHECK(!validate_server_config("xmpp_port", "0", err));
+  CHECK(validate_server_config("xmpp_ws_port", "5280", err));
+  CHECK(validate_server_config("xmpp_ws_port", "0", err));  // = no web chat
+  CHECK(!validate_server_config("xmpp_ws_port", "65536", err));
+  CHECK(!validate_server_config("xmpp_ws_port", "x", err));
   CHECK(validate_server_config("xmpp_host", "10.10.0.5", err));
   CHECK(validate_server_config("xmpp_host", "chat.lan", err));
   CHECK(validate_server_config("xmpp_host", "", err));

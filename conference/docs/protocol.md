@@ -72,6 +72,14 @@ certificate with the same SPKI pin as the control channel, and joins
 `<room>@<muc>` (nick = its display name) when it joins conference room
 `<room>`.
 
+A **web** session (WebSocket endpoint) also gets `"ws": "/xmpp"` and
+`"ticket": "<64 hex>"` in `chat`, when `xmpp_ws_port` is not 0. The browser
+opens `wss://<server>:<web_port>/xmpp?ticket=<ticket>` (subprotocol `xmpp`)
+and speaks XMPP over WebSocket (RFC 7395); the server forwards the frames
+unchanged to Prosody's WebSocket on 127.0.0.1. The ticket is valid once,
+for 60 s, from the same address; any later `hello` on the session gets a new
+one (chat reconnect).
+
 ## Trust
 
 The framing and envelope are transport-neutral; authorization and integrity come

@@ -26,9 +26,10 @@ It asks:
 - **whether a client runs on this machine** (adds 127.0.0.1);
 - **which client networks may connect** — default: the networks of the chosen
   addresses, e.g. `10.10.0.0/24,192.168.88.0/24` (CIDR, comma-separated);
-- the address clients use, the chat (yes/no, domain), the rooms
-  (`general`; an `echo-test` room is always added), the client certificate
-  name (one certificate may be shared by all machines).
+- the address clients use, the chat (yes/no, domain), the **web client**
+  (yes/no, port, default 8444), the rooms (`general`; an `echo-test` room is
+  always added), the client certificate name (one certificate may be shared
+  by all machines).
 
 Then it installs the packages, builds, and sets up:
 
@@ -38,6 +39,7 @@ Then it installs the packages, builds, and sets up:
 | server key + certificate (RSA-4096, 10 years), `db.sqlite`, client certificates | `/var/lib/conference/` (user `conference`, private) |
 | service | `conference-server.service` (runs as `conference`, started at boot) |
 | chat | Prosody, `/etc/prosody/conf.d/conference.cfg.lua` |
+| web client | `https://<server address>:8444/`, served by conference-server (in the binary); its chat goes through Prosody's WebSocket on 127.0.0.1:5280 |
 | firewall | ufw rules for the client networks, if ufw is active |
 | client bundle | `~/conference-bundles/<name>.tar.gz` |
 
@@ -55,6 +57,7 @@ conference-client-gui                          # or "Conference" in the menu
 
 ```sh
 scripts/install.sh add-client laptop   # one more certificate + bundle (on the server)
+scripts/install.sh web-link            # browser link with a login token (default: 1 day; --ttl SECONDS)
 scripts/install.sh update              # after git pull: rebuild, install, migrate, restart
 scripts/install.sh server              # again: change addresses/networks (answers are remembered)
 ```
@@ -62,6 +65,16 @@ scripts/install.sh server              # again: change addresses/networks (answe
 Every question can be answered by an option (`--listen 10.10.0.5`,
 `--networks 10.10.0.0/24`, `--local-client`, `--name Ivan`, `--yes`, ...;
 `scripts/install.sh --help`).
+
+**Web client** (browser: audio + chat, no installation). `web-link` prints
+`https://<server address>:8444/?token=...`; send it to the person. The token
+belongs to a client certificate (default: the one made by `server`; or
+`web-link laptop`), so the browser must connect from that client's networks.
+It logs in until it expires; revoke one with `conference-admin ... web-token
+revoke <token>`. The certificate is the server's self-signed one: the browser
+asks once to accept it. An installation from before the web client gets it
+with `scripts/install.sh server` again (the earlier answers are the defaults);
+`update` alone keeps it off.
 
 **Moving a manual setup to the installer** (e.g. the server set up with the
 steps below, using `certs/` in the repository): `scripts/install.sh server`
@@ -178,6 +191,8 @@ Use absolute paths: the server may be started from another directory.
 | `xmpp_muc_domain` | `rooms.<xmpp_domain>` | chat room domain |
 | `xmpp_port` | 5222 | Prosody port |
 | `xmpp_host` | empty | address clients use for chat; empty = the same address they use for the conference server |
+| `web_port` | 0 = off | web client (WSS + the page, token login); the installer uses 8444 |
+| `xmpp_ws_port` | 5280 | Prosody's XMPP-over-WebSocket port on 127.0.0.1; `wss://<server>:<web_port>/xmpp` is forwarded there for the web chat; 0 = no web chat |
 
 Values are validated (`config set` refuses bad ones). `config get <key>` shows
 a value.
@@ -247,6 +262,11 @@ $ADMIN "$DB" config set xmpp_domain conference.lan   # then restart conference-s
   again and restart Prosody.
 - Re-run `gen_prosody_config.sh` to change interfaces; then
   `sudo systemctl restart prosody`.
+- The web client's chat: `gen_prosody_config.sh` also enables
+  `mod_websocket` on **127.0.0.1:5280 only** (plain HTTP, no HTTPS listener;
+  `--http-port 0` turns it off). Browsers never reach it directly:
+  conference-server forwards `wss://<server>:<web_port>/xmpp` there, only
+  with a one-time ticket from a web session that logged in with a token.
 
 Check (both commands from any machine that can reach the server; use the
 system `/usr/bin/openssl`, not one from conda):
@@ -312,6 +332,8 @@ Allow from the VPN / LAN only:
 
 - 8443/tcp — conference control
 - 5222/tcp — chat
+- 8444/tcp — web client (if enabled; `web_port`). 5280 (Prosody WebSocket)
+  listens on 127.0.0.1 only: no rule.
 - UDP — WebRTC media. ICE uses dynamic UDP ports, so allow UDP from the
   client networks (e.g. `sudo ufw allow from 10.10.0.0/24 proto udp`).
 

@@ -54,6 +54,10 @@ class Session {
   // `reason` is a human-readable explanation for the log.
   void disconnect(const std::string& reason);
 
+  // A web (WebSocket) session: its welcome carries a chat ticket for the
+  // XMPP-over-WebSocket forwarding (the browser cannot reach Prosody itself).
+  void set_web(bool web) { web_ = web; }
+
   const std::string& session_id() const { return session_id_; }
   const std::string& client_name() const { return client_name_; }
 
@@ -71,6 +75,7 @@ class Session {
 
   std::shared_ptr<media::WebRtcPeer> peer_;
   std::string current_room_;
+  bool web_ = false;
   bool muted_ = false;     // last media.state from this client (kept across joins)
   bool camera_on_ = false;  // kept across joins
 };

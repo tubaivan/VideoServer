@@ -209,6 +209,13 @@ boost::asio::awaitable<bool> Session::handle(Message msg) {
                              {"muc", server_.settings_.xmpp_muc_domain},
                              {"port", server_.settings_.xmpp_port},
                              {"host", server_.settings_.xmpp_host}};
+        // The browser speaks XMPP over wss://<server>:<web_port>/xmpp with
+        // this ticket; each hello issues a fresh one (chat reconnects).
+        if (web_ && server_.settings_.xmpp_ws_port != 0) {
+          w.payload["chat"]["ws"] = "/xmpp";
+          w.payload["chat"]["ticket"] =
+              server_.issue_chat_ticket(client_id_, peer_ip_);
+        }
       }
       send(w);
       break;

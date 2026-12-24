@@ -37,6 +37,7 @@
 #include <boost/asio/awaitable.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -95,6 +96,13 @@ class ConferenceServer {
   boost::asio::awaitable<void> accept_ws_loop(boost::asio::ip::tcp::acceptor& acc);
   boost::asio::awaitable<void> handle_ws_connection(
       boost::asio::ip::tcp::socket socket, std::string peer_ip);
+  // Web chat: a one-time ticket (in the web session's welcome) lets the
+  // browser open wss://<server>:<web_port>/xmpp, which is forwarded to
+  // Prosody's WebSocket on 127.0.0.1 (xmpp_ws_port). Valid for
+  // kChatTicketTtl, from the same address only, once.
+  std::string issue_chat_ticket(int client_id, const std::string& ip);
+  bool redeem_chat_ticket(const std::string& ticket, const std::string& ip,
+                          int& client_id);
   void register_conn(std::shared_ptr<AsyncSsl> conn);
   void unregister_conn(const std::shared_ptr<AsyncSsl>& conn);
   std::shared_ptr<media::PcmMixer> get_mixer(const std::string& room);
@@ -132,6 +140,14 @@ class ConferenceServer {
   std::mutex mixers_mutex_;
   std::map<std::string, std::shared_ptr<media::PcmMixer>> mixers_;
   std::map<std::string, std::shared_ptr<media::RoomCompositor>> compositors_;
+
+  struct ChatTicket {
+    int client_id;
+    std::string ip;
+    std::chrono::steady_clock::time_point expires;
+  };
+  std::mutex tickets_mutex_;
+  std::map<std::string, ChatTicket> chat_tickets_;
 };
 
 }  // namespace conf

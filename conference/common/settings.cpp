@@ -85,6 +85,11 @@ ServerSettings load_settings(SqliteDb& db) {
     s.xmpp_port = static_cast<std::uint16_t>(xport);
   }
   s.xmpp_host = get_config(db, "xmpp_host", "");
+  std::uint64_t wsport = 0;
+  if (parse_u64(get_config(db, "xmpp_ws_port", "5280"), wsport) &&
+      (wsport == 0 || is_valid_port(wsport))) {
+    s.xmpp_ws_port = static_cast<std::uint16_t>(wsport);
+  }
 
   return s;
 }

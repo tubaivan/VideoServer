@@ -42,6 +42,7 @@ ctest --test-dir build-dev -j4 -E sfu --output-on-failure   # 29 suites pass
 | **M9 install script (2026-12-10)** | **DONE (tested in test mode, not yet on a real machine)**: `scripts/install.sh server / client BUNDLE / add-client / update`; asks listen addresses + client networks; `/usr/local/bin`, `/var/lib/conference` (user `conference`), systemd unit, Prosody, ufw, client bundles; imports a manual `certs/` setup (same pin). `bind_ip` takes a list of addresses |
 | M8 reliability | not started |
 | **Client packages (2026-12-11)** | **DONE (Windows: wine; Linux: test mode)**: Windows client cross-compiled with mingw (`docs/windows-client.md`); `scripts/win/package.py` (NSIS `setup.exe`, uninstaller, Apps & features) and `scripts/linux/package.py` (sources + `install.sh`, built on the target), optionally with the client bundle inside (`--with-key`, git-ignored output only); installers update an installation for the same server without a bundle (`docs/client-packages.md`) |
+| **Web client (2026-12-25)** | **DONE (tested locally; not yet in a real browser on 10.10.0.5)**: `web/index.html` served by conference-server on `web_port` (token login), audio (browser NS/EC on, AGC off) + chat (XMPP over WebSocket forwarded by the server to Prosody on 127.0.0.1:5280, one-time ticket); `install.sh server` asks for it, `install.sh web-link` prints a login link; no video / screen sharing in the browser |
 
 Server version string: `1.1.0` (`common/version.cpp`), sent in `welcome`.
 
