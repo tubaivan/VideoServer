@@ -150,6 +150,10 @@ http_interfaces = { "127.0.0.1" }
 https_ports = { }
 https_interfaces = { "127.0.0.1" }
 consider_websocket_secure = true
+-- The forwarded handshake has no Origin header; Prosody 0.11 refuses that
+-- (403) unless any origin is allowed. Harmless here: loopback only, and the
+-- only client is conference-server. (Deprecated, ignored, from 0.12 on.)
+cross_domain_websocket = true
 EOF
 fi
 cat <<EOF
