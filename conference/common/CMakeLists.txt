@@ -20,6 +20,7 @@ add_library(conference-common STATIC
   sqlite.cpp
   schema.cpp
   validation.cpp
+  password.cpp
   frame.cpp
   message.cpp
   tls.cpp

@@ -20,6 +20,7 @@
 #include "async_tls.hpp"
 #include "logging.hpp"
 #include "message.hpp"
+#include "password.hpp"
 #include "session.hpp"
 #include "validation.hpp"
 #include "version.hpp"
@@ -73,6 +74,31 @@ std::string make_session_id() {
 }
 
 constexpr auto kChatTicketTtl = std::chrono::seconds(60);
+// Web login (name + password): the token is valid this long; the browser
+// keeps it and logs in again by itself until it expires or is logged out.
+constexpr std::int64_t kWebLoginTtlSec = 30 * 24 * 3600;
+// Brute force: a name with this many failures (or an address with
+// kLoginMaxFailuresIp) in kLoginWindow is refused until the window ends.
+constexpr int kLoginMaxFailuresUser = 5;
+constexpr int kLoginMaxFailuresIp = 20;
+constexpr auto kLoginWindow = std::chrono::minutes(15);
+// scrypt costs ~32 MiB and tens of ms: at most this many at once.
+constexpr int kMaxLoginsInFlight = 4;
+// Body of POST /login and /logout.
+constexpr std::size_t kWebHttpBodyMax = 4096;
+
+std::string random_hex(std::size_t bytes) {
+  std::vector<unsigned char> rnd(bytes);
+  if (RAND_bytes(rnd.data(), static_cast<int>(rnd.size())) != 1)
+    throw std::runtime_error("RAND_bytes failed");
+  std::string s;
+  static const char* hex = "0123456789abcdef";
+  for (unsigned char c : rnd) {
+    s += hex[c >> 4];
+    s += hex[c & 0x0f];
+  }
+  return s;
+}
 // Largest XMPP stanza forwarded either way (history, vCards are small).
 constexpr std::size_t kChatMaxMessage = 1 << 20;
 
@@ -548,12 +574,7 @@ std::optional<int> ConferenceServer::authorize_peer(
 
 std::string ConferenceServer::issue_chat_ticket(int client_id,
                                                 const std::string& ip) {
-  unsigned char rnd[32];
-  if (RAND_bytes(rnd, sizeof(rnd)) != 1)
-    throw std::runtime_error("RAND_bytes failed (chat ticket)");
-  char hex[sizeof(rnd) * 2 + 1] = {0};
-  for (std::size_t i = 0; i < sizeof(rnd); ++i)
-    std::snprintf(hex + i * 2, 3, "%02x", rnd[i]);
+  const std::string hex = random_hex(32);
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard<std::mutex> lk(tickets_mutex_);
   for (auto it = chat_tickets_.begin(); it != chat_tickets_.end();)
@@ -575,6 +596,114 @@ bool ConferenceServer::redeem_chat_ticket(const std::string& ticket,
   return true;
 }
 
+int ConferenceServer::web_login(const std::string& ip, const std::string& user,
+                                const std::string& password,
+                                std::string& token, std::int64_t& expires,
+                                std::string& why) {
+  const auto now = std::chrono::steady_clock::now();
+  const std::string ukey = "u:" + user, ikey = "ip:" + ip;
+  auto over = [&](const std::string& key, int limit) {
+    auto it = login_failures_.find(key);
+    if (it == login_failures_.end()) return false;
+    if (now - it->second.since >= kLoginWindow) {
+      login_failures_.erase(it);
+      return false;
+    }
+    return it->second.count >= limit;
+  };
+  auto fail = [&](int status, const std::string& reason) {
+    std::lock_guard<std::mutex> lk(login_mutex_);
+    if (login_failures_.size() > 10000) login_failures_.clear();  // bounded
+    for (const auto* key : {&ukey, &ikey}) {
+      auto& f = login_failures_[*key];
+      if (f.count == 0 || now - f.since >= kLoginWindow) f = {0, now};
+      ++f.count;
+    }
+    why = reason;
+    return status;
+  };
+  {
+    std::lock_guard<std::mutex> lk(login_mutex_);
+    if (over(ukey, kLoginMaxFailuresUser) || over(ikey, kLoginMaxFailuresIp)) {
+      why = "too many failed logins (name or address), wait 15 min";
+      return 429;
+    }
+  }
+  if (password.size() > kMaxPasswordLength || user.size() > 64)
+    return fail(401, "name or password too long");
+  struct InFlight {
+    std::atomic<int>& n;
+    ~InFlight() { n.fetch_sub(1); }
+  } in_flight{logins_in_flight_};
+  if (logins_in_flight_.fetch_add(1) >= kMaxLoginsInFlight) {
+    why = "busy (too many logins at once)";
+    return 503;
+  }
+
+  int user_id = 0, client_id = 0, enabled = 0;
+  std::string hash;
+  {
+    std::lock_guard<std::mutex> lk(db_mutex_);
+    Statement st(*db_,
+                 "SELECT id, client_id, password, enabled FROM web_users "
+                 "WHERE name = ?1;");
+    st.bind(1, user);
+    if (st.step()) {
+      user_id = st.column_int(0);
+      client_id = st.column_int(1);
+      hash = st.column_text(2);
+      enabled = st.column_int(3);
+    }
+  }
+  // scrypt outside the database lock; the same work for an unknown name.
+  if (user_id == 0) {
+    burn_password_time(password);
+    return fail(401, "unknown user '" + user + "'");
+  }
+  if (!verify_password(password, hash))
+    return fail(401, "wrong password for '" + user + "'");
+  if (enabled != 1) {
+    why = "web user '" + user + "' is disabled";
+    return 403;
+  }
+
+  token = random_hex(32);
+  {
+    std::lock_guard<std::mutex> lk(db_mutex_);
+    db_->exec("DELETE FROM web_tokens WHERE expires_at < strftime('%s','now');");
+    Statement st(*db_,
+                 "INSERT INTO web_tokens (token, client_id, expires_at, user_id) "
+                 "VALUES (?1, ?2, strftime('%s','now') + ?3, ?4);");
+    st.bind(1, token);
+    st.bind(2, client_id);
+    st.bind(3, static_cast<int>(kWebLoginTtlSec));
+    st.bind(4, user_id);
+    st.exec();
+  }
+  // The client's checks (enabled, networks) apply now too, not only later.
+  if (!authorize_token(ip, token, why)) {
+    web_logout(token);
+    return 403;
+  }
+  {
+    std::lock_guard<std::mutex> lk(login_mutex_);
+    login_failures_.erase(ukey);
+  }
+  expires = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count() +
+            kWebLoginTtlSec;
+  why = "web user '" + user + "' (client " + std::to_string(client_id) + ")";
+  return 200;
+}
+
+void ConferenceServer::web_logout(const std::string& token) {
+  std::lock_guard<std::mutex> lk(db_mutex_);
+  Statement st(*db_, "DELETE FROM web_tokens WHERE token = ?1;");
+  st.bind(1, token);
+  st.exec();
+}
+
 std::optional<int> ConferenceServer::authorize_token(const std::string& ip,
                                                      const std::string& token,
                                                      std::string& why) {
@@ -584,8 +713,10 @@ std::optional<int> ConferenceServer::authorize_token(const std::string& ip,
   }
   std::lock_guard<std::mutex> lk(db_mutex_);
   Statement st(*db_,
-               "SELECT client_id FROM web_tokens "
-               "WHERE token = ?1 AND expires_at >= strftime('%s','now');");
+               "SELECT t.client_id FROM web_tokens t "
+               "LEFT JOIN web_users u ON u.id = t.user_id "
+               "WHERE t.token = ?1 AND t.expires_at >= strftime('%s','now') "
+               "AND (t.user_id IS NULL OR u.enabled = 1);");
   st.bind(1, token);
   if (!st.step()) {
     why = "unknown or expired token";
@@ -798,22 +929,76 @@ boost::asio::awaitable<void> ConferenceServer::handle_ws_connection(
     co_return;
   }
 
-  // Read the HTTP request: either a WebSocket upgrade or a GET for the page.
+  // Read the HTTP request: a WebSocket upgrade, a GET for the page, or a
+  // login / logout POST (small bodies only).
   beast::flat_buffer hbuf;
-  beast::http::request<beast::http::string_body> req;
-  co_await beast::http::async_read(conn->ws.next_layer(), hbuf, req,
+  beast::http::request_parser<beast::http::string_body> parser;
+  parser.body_limit(kWebHttpBodyMax);
+  co_await beast::http::async_read(conn->ws.next_layer(), hbuf, parser,
       boost::asio::redirect_error(boost::asio::use_awaitable, ec));
   if (ec) {
     log("web request read failed: " + peer_ip + " (" + ec.message() + ")");
     co_return;
   }
+  beast::http::request<beast::http::string_body> req = parser.release();
 
   // Serve the web client page for a plain GET, so the user accepts the
   // self-signed certificate once (page navigation) and the WebSocket is
   // same-origin. Everything else must be a WebSocket upgrade.
   if (!beast::websocket::is_upgrade(req)) {
     beast::http::response<beast::http::string_body> res;
-    if (req.method() == beast::http::verb::get &&
+    res.version(req.version());
+    res.keep_alive(false);
+    res.set(beast::http::field::cache_control, "no-store");
+    const bool post = req.method() == beast::http::verb::post;
+    if (post && (req.target() == "/login" || req.target() == "/logout")) {
+      // Same-origin only: a page elsewhere must not log in or out here
+      // (a browser always sends Origin with a POST from fetch()).
+      const std::string origin(req[beast::http::field::origin]);
+      const std::string host(req[beast::http::field::host]);
+      nlohmann::json in = nlohmann::json::parse(req.body(), nullptr, false);
+      nlohmann::json out = nlohmann::json::object();
+      res.set(beast::http::field::content_type, "application/json");
+      if (origin.empty() || origin != "https://" + host) {
+        log("web " + std::string(req.target()) + " REJECTED " + peer_ip +
+            " (origin '" + origin + "' is not https://" + host + ")");
+        res.result(beast::http::status::forbidden);
+        out["error"] = "forbidden";
+      } else if (!in.is_object()) {
+        res.result(beast::http::status::bad_request);
+        out["error"] = "bad request";
+      } else if (req.target() == "/logout") {
+        if (in.contains("token") && in["token"].is_string())
+          web_logout(in["token"].get<std::string>());
+        log("web logout from " + peer_ip);
+        res.result(beast::http::status::ok);
+        out["ok"] = true;
+      } else {
+        const std::string user =
+            in.contains("user") && in["user"].is_string() ? in["user"].get<std::string>() : "";
+        const std::string pw = in.contains("password") && in["password"].is_string()
+                                   ? in["password"].get<std::string>()
+                                   : "";
+        std::string token, why;
+        std::int64_t expires = 0;
+        const int status = web_login(peer_ip, user, pw, token, expires, why);
+        log("web login " + std::string(status == 200 ? "OK " : "REJECTED ") +
+            peer_ip + ": " + why);
+        res.result(static_cast<beast::http::status>(status));
+        if (status == 200) {
+          out = {{"token", token}, {"expires", expires}, {"user", user}};
+        } else {
+          // Tell the person what to do; never which of name/password was wrong.
+          out["error"] = status == 401   ? "wrong name or password"
+                         : status == 429 ? "too many failed logins; try again in 15 minutes"
+                         : status == 503 ? "server busy; try again"
+                         : why.find("not allowed from") != std::string::npos
+                             ? "not allowed from this network"
+                             : "account disabled";
+        }
+      }
+      res.body() = out.dump();
+    } else if (req.method() == beast::http::verb::get &&
         (req.target() == "/" || req.target() == "/index.html")) {
       res.result(beast::http::status::ok);
       res.set(beast::http::field::content_type, "text/html; charset=utf-8");

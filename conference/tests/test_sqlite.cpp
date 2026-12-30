@@ -179,7 +179,7 @@ int main() {
     )sql");
     db.exec(schema);  // what `conference-admin init` does on an old database
     CHECK_EQ(schema_version(db), 1);
-    CHECK_EQ(migrate(db), 4);
+    CHECK_EQ(migrate(db), 5);
     CHECK_EQ(schema_version(db), kSchemaVersion);
     CHECK_EQ(migrate(db), 0);
 
@@ -238,7 +238,7 @@ int main() {
     db.exec("INSERT INTO room_members (room_id, client_id) VALUES (1, 7);");
     db.exec(schema);
     CHECK_EQ(schema_version(db), 2);
-    CHECK_EQ(migrate(db), 3);
+    CHECK_EQ(migrate(db), 4);
     CHECK_EQ(schema_version(db), kSchemaVersion);
 
     Statement st(db, "SELECT id, network, cert_pin, enabled FROM clients "
@@ -257,6 +257,35 @@ int main() {
     CHECK(m.step());
     CHECK_EQ(m.column_int(0), 7);
     CHECK(throws_sqlite([&] { db.exec("SELECT name FROM clients;"); }));
+  }
+
+  // A version-5 database (web_tokens without user_id, no web_users), as on a
+  // server before web logins: migrate adds both and keeps the tokens.
+  {
+    SqliteDb db(":memory:");
+    db.exec(schema);
+    db.exec(R"sql(
+      DROP TABLE web_tokens;
+      DROP TABLE web_users;
+      CREATE TABLE web_tokens (
+        token      TEXT PRIMARY KEY,
+        client_id  INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+      );
+      DELETE FROM schema_version;
+      INSERT INTO schema_version (version) VALUES (5);
+      INSERT INTO clients (id, network) VALUES (1, '10.0.0.0/8');
+      INSERT INTO web_tokens (token, client_id, expires_at) VALUES ('t', 1, 9);
+    )sql");
+    CHECK_EQ(migrate(db), 1);
+    CHECK_EQ(schema_version(db), kSchemaVersion);
+    Statement st(db, "SELECT token, user_id IS NULL FROM web_tokens;");
+    CHECK(st.step());
+    CHECK_EQ(st.column_text(0), "t");
+    CHECK_EQ(st.column_int(1), 1);
+    db.exec("INSERT INTO web_users (name, client_id, password) "
+            "VALUES ('ivan', 1, 'x');");
   }
 
   std::remove(db_path);

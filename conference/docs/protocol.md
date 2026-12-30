@@ -80,6 +80,18 @@ unchanged to Prosody's WebSocket on 127.0.0.1. The ticket is valid once,
 for 60 s, from the same address; any later `hello` on the session gets a new
 one (chat reconnect).
 
+### Web login (HTTPS on `web_port`)
+
+`POST /login` with `{"user": "...", "password": "..."}` (JSON, at most 4 KiB)
+answers `200 {"token": "<64 hex>", "user": "...", "expires": <unix time>}`;
+the token then goes as the first WebSocket message, like an admin token, for
+30 days. Errors: `401` wrong name or password (the same answer and time for
+an unknown name), `403` disabled user or client, or an address outside the
+client's networks, `429` too many failures (5 per name / 20 per address in 15
+minutes), `503` busy (4 logins at once at most). `POST /logout` with
+`{"token": "..."}` deletes the token. Both require `Origin: https://<Host>`
+(same origin), else `403`.
+
 ## Trust
 
 The framing and envelope are transport-neutral; authorization and integrity come

@@ -103,6 +103,16 @@ class ConferenceServer {
   std::string issue_chat_ticket(int client_id, const std::string& ip);
   bool redeem_chat_ticket(const std::string& ticket, const std::string& ip,
                           int& client_id);
+  // Web login (POST /login): name + password of a web user -> a token for
+  // kWebLoginTtl. Returns the HTTP status (200 with `token`/`expires` set;
+  // 401 wrong name or password, 403 user/client disabled or address outside
+  // the client's networks, 429 too many failures, 503 busy) and `why` for
+  // the log.
+  int web_login(const std::string& ip, const std::string& user,
+                const std::string& password, std::string& token,
+                std::int64_t& expires, std::string& why);
+  // POST /logout: forget the token (a login on this browser ends).
+  void web_logout(const std::string& token);
   void register_conn(std::shared_ptr<AsyncSsl> conn);
   void unregister_conn(const std::shared_ptr<AsyncSsl>& conn);
   std::shared_ptr<media::PcmMixer> get_mixer(const std::string& room);
@@ -148,6 +158,15 @@ class ConferenceServer {
   };
   std::mutex tickets_mutex_;
   std::map<std::string, ChatTicket> chat_tickets_;
+
+  // Failed web logins per "u:<name>" and "ip:<address>" (fixed window).
+  struct LoginFailures {
+    int count = 0;
+    std::chrono::steady_clock::time_point since;
+  };
+  std::mutex login_mutex_;
+  std::map<std::string, LoginFailures> login_failures_;
+  std::atomic<int> logins_in_flight_{0};
 };
 
 }  // namespace conf

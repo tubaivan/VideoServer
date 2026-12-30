@@ -25,6 +25,8 @@
 #                                             bundle (on the server)
 #   scripts/install.sh update [options]       rebuild, reinstall, migrate the
 #                                             database, restart (after git pull)
+#   scripts/install.sh web-user NAME          a web login (name + password) for
+#                                             the browser; again = new password
 #   scripts/install.sh web-link [CLIENT]      a browser link with a fresh web
 #                                             token (on the server; --ttl)
 #
@@ -46,6 +48,8 @@
 #                           https://<server address>:<web port>/
 #   --web-port PORT         its port (default 8444)
 #   --ttl SECONDS           web-link: how long the token is valid (default 1 day)
+#   --client NAME           web-user: the client certificate it belongs to
+#                           (its networks apply; default: the one from 'server')
 #   --rooms LIST            rooms to create on a new database (default general)
 #   --firewall / --no-firewall   add ufw rules for the client networks
 #   --import / --no-import  take over certs/ + db of a manual setup (keeps
@@ -103,7 +107,7 @@ CMD="${1:-}"
 ARG=""
 OPT_LISTEN="" OPT_NETWORKS="" OPT_LOCAL="" OPT_CLIENT_NAME="" OPT_NAME=""
 OPT_SERVER_ADDR="" OPT_DOMAIN="" OPT_CHAT="" OPT_ROOMS="" OPT_FIREWALL=""
-OPT_IMPORT="" OPT_WEB="" OPT_WEB_PORT="" OPT_TTL=""
+OPT_IMPORT="" OPT_WEB="" OPT_WEB_PORT="" OPT_TTL="" OPT_CLIENT=""
 YES=0 JOBS=""
 
 usage() {
@@ -130,6 +134,7 @@ while [ $# -gt 0 ]; do
     --no-web) OPT_WEB=no; shift ;;
     --web-port) OPT_WEB_PORT="$2"; shift 2 ;;
     --ttl) OPT_TTL="$2"; shift 2 ;;
+    --client) OPT_CLIENT="$2"; shift 2 ;;
     --no-import) OPT_IMPORT=no; shift ;;
     --yes|-y) YES=1; shift ;;
     --jobs) JOBS="$2"; shift 2 ;;
@@ -744,6 +749,13 @@ cmd_server() {
     install_desktop_entry
   fi
 
+  if [ "$WEB" = yes ] && [ "$YES" != 1 ] && [ -t 0 ]; then
+    step "Web login"
+    local WEB_USER=""
+    ask WEB_USER "Name of a web login to create now (empty = skip; later: scripts/install.sh web-user NAME)" ""
+    [ -n "$WEB_USER" ] && make_web_user "$WEB_USER" "$CLIENT_NAME"
+  fi
+
   state_write "listen=$(non_loopback "$LISTEN")" \
     "networks=$NETS" "server_address=$SERVER_ADDR" "chat=$CHAT" \
     "chat_domain=${DOMAIN:-}" "local_client=$LOCAL" "client_name=$CLIENT_NAME" \
@@ -758,8 +770,9 @@ cmd_server() {
   [ "$LOCAL" = yes ] && info "Start the client here: conference-client-gui (or 'Conference' in the menu)"
   if [ "$WEB" = yes ]; then
     info "Web client: https://$SERVER_ADDR:$WEB_PORT/ (self-signed certificate: the"
-    info "browser asks once to accept it). A link with a login token:"
-    info "  scripts/install.sh web-link"
+    info "browser asks once to accept it). Log in with a web user:"
+    info "  scripts/install.sh web-user NAME      (name + password; again = new password)"
+    info "or send a link that logs in without a password: scripts/install.sh web-link"
   fi
   info "Admin: sudo -u $SERVICE_USER conference-admin $DB room list"
   info "Log:   journalctl -u conference-server -f"
@@ -875,6 +888,36 @@ cmd_update() {
 }
 
 # ==============================================================================
+# A web login: name + password (the browser keeps the login for 30 days). The
+# user belongs to a client certificate, whose networks the browser must be in.
+# For an existing user: a new password (and its logins end).
+make_web_user() {   # make_web_user NAME CLIENT
+  local name="$1" client="$2" pw pw2
+  valid_name "$name" || die "invalid web user name: $name (letters, digits, . _ -)"
+  as_root test -e "$DATA_DIR/clients/$client.crt" || die "no client certificate '$client' (scripts/install.sh add-client $client)"
+  [ -t 0 ] || die "web-user asks for the password: run it in a terminal"
+  read -r -s -p "    Password for $name (at least 8 characters): " pw; echo
+  read -r -s -p "    Again: " pw2; echo
+  [ "$pw" = "$pw2" ] || die "the passwords do not match"
+  [ ${#pw} -ge 8 ] || die "password too short (at least 8 characters)"
+  if admin web-user list | cut -f1 | grep -qxF "$name"; then
+    printf '%s\n' "$pw" | admin web-user passwd "$name" --password-stdin >/dev/null
+    ok "new password for web user '$name' (its logins ended)"
+  else
+    printf '%s\n' "$pw" | admin web-user add "$name" --client "$DATA_DIR/clients/$client.crt" --password-stdin >/dev/null
+    ok "web user '$name' (client '$client')"
+  fi
+}
+
+cmd_web_user() {
+  [ -x "$BIN_DIR/conference-admin" ] && as_root test -e "$DB" || die "no server installed here (run 'server' first)"
+  [ -n "$ARG" ] || die "usage: scripts/install.sh web-user NAME [--client CLIENT]"
+  make_web_user "$ARG" "${OPT_CLIENT:-$(state_get client_name)}"
+  [ "$(state_get web)" = yes ] && info "log in at https://$(state_get server_address):$(state_get web_port)/"
+  return 0
+}
+
+# ==============================================================================
 # A browser link for the web client: a token for an existing client
 # certificate (default: the one from 'server'). The browser must connect from
 # one of that client's networks. The token logs in until it expires (--ttl).
@@ -894,6 +937,7 @@ cmd_web_link() {
 }
 
 case "$CMD" in
+  web-user) cmd_web_user ;;
   web-link) cmd_web_link ;;
   server) cmd_server ;;
   client) cmd_client ;;

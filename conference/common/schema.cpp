@@ -98,6 +98,34 @@ CREATE TABLE IF NOT EXISTS web_tokens (
 INSERT INTO schema_version (version) VALUES (5);
 )sql";
 
+// 5 -> 6: web users. A person logs in on the web page with a name and a
+// password (scrypt hash, see password.hpp) and gets a token; the user belongs
+// to a client (networks, enabled, ACL). Tokens of a user go with it.
+constexpr const char* kMigration6 = R"sql(
+CREATE TABLE IF NOT EXISTS web_users (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  client_id  INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  password   TEXT NOT NULL,
+  enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+INSERT INTO schema_version (version) VALUES (6);
+)sql";
+// Separate: `init` on an old database runs the current schema.sql first, which
+// may already have created web_tokens with user_id.
+constexpr const char* kMigration6Column = R"sql(
+ALTER TABLE web_tokens ADD COLUMN user_id INTEGER
+  REFERENCES web_users(id) ON DELETE CASCADE;
+)sql";
+
+bool has_column(SqliteDb& db, const char* table, const char* column) {
+  Statement st(db, std::string("PRAGMA table_info(") + table + ");");
+  while (st.step())
+    if (st.column_text(1) == column) return true;
+  return false;
+}
+
 void apply(SqliteDb& db, int to, const char* sql) {
   db.exec("PRAGMA foreign_keys = OFF;");
   try {
@@ -149,6 +177,13 @@ int migrate(SqliteDb& db) {
   }
   if (v < 5) {
     apply(db, 5, kMigration5);
+    ++applied;
+  }
+  if (v < 6) {
+    const std::string sql =
+        std::string(has_column(db, "web_tokens", "user_id") ? "" : kMigration6Column) +
+        kMigration6;
+    apply(db, 6, sql.c_str());
     ++applied;
   }
   return applied;

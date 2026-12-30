@@ -19,12 +19,17 @@
 //
 // M1 slice: migrations (init/seed) and CRUD over server_config, clients, rooms.
 // Uses the RAII SQLite wrapper and validation helpers in conference-common.
+#include "password.hpp"
 #include "schema.hpp"
 #include "sqlite.hpp"
 #include "tls.hpp"
 #include "validation.hpp"
 
 #include <openssl/rand.h>
+
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <cstdlib>
 #include <fstream>
@@ -59,6 +64,11 @@ Usage:
   conference-admin <db> web-token issue --client <client> [--ttl SECONDS]
   conference-admin <db> web-token revoke <token>
   conference-admin <db> web-token list
+  conference-admin <db> web-user add <name> --client <client> [--password-stdin]
+  conference-admin <db> web-user passwd <name> [--password-stdin]
+  conference-admin <db> web-user list
+  conference-admin <db> web-user set-enabled <name> <0|1>
+  conference-admin <db> web-user remove <name>
 
 <network> is CIDR (192.168.0.0/24, fd00::/64) or a single address (= /32,
 /128), or a comma-separated list of them (192.168.88.0/24,10.10.0.0/24). A
@@ -68,6 +78,12 @@ certificate (scripts/gen_client_cert.sh).
 <client> is the id shown by 'client list', the client's certificate file, or
 its pin. The server stores no client names: each participant's display name
 comes from its own client.conf ('name = ...').
+
+A web user logs in on the web page (name + password) and gets a token for 30
+days; it belongs to <client> (its networks apply to the browser's address).
+The password is asked twice on the terminal, or read as one line from stdin
+with --password-stdin (at least 8 characters). passwd, set-enabled 0 and
+remove also end the user's logins (tokens).
 
 An --echo room plays each participant's own audio back after ~2 s: join it to
 check your microphone, levels and speakers through the real server path.
@@ -355,12 +371,142 @@ void cmd_web_token_revoke(SqliteDb& db, const std::string& token) {
   std::cout << "revoked\n";
 }
 
+// Password from the terminal (twice, no echo), or one line from stdin.
+std::string read_new_password(bool from_stdin) {
+  auto check = [](const std::string& pw) {
+    if (pw.size() < conf::kMinPasswordLength)
+      fail("password too short (at least " +
+           std::to_string(conf::kMinPasswordLength) + " characters)");
+    if (pw.size() > conf::kMaxPasswordLength) fail("password too long");
+  };
+  if (from_stdin) {
+    std::string pw;
+    if (!std::getline(std::cin, pw)) fail("no password on stdin");
+    if (!pw.empty() && pw.back() == '\r') pw.pop_back();
+    check(pw);
+    return pw;
+  }
+  const int fd = ::open("/dev/tty", O_RDWR | O_NOCTTY);
+  if (fd < 0) fail("no terminal to ask the password on; use --password-stdin");
+  auto ask = [fd](const char* prompt) {
+    ::write(fd, prompt, std::char_traits<char>::length(prompt));
+    termios old{};
+    const bool tty = ::tcgetattr(fd, &old) == 0;
+    if (tty) {
+      termios no_echo = old;
+      no_echo.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+      ::tcsetattr(fd, TCSAFLUSH, &no_echo);
+    }
+    std::string pw;
+    char c;
+    while (::read(fd, &c, 1) == 1 && c != '\n') pw += c;
+    if (tty) ::tcsetattr(fd, TCSAFLUSH, &old);
+    ::write(fd, "\n", 1);
+    return pw;
+  };
+  const std::string a = ask("Password: ");
+  const std::string b = ask("Again: ");
+  ::close(fd);
+  if (a != b) fail("the passwords do not match");
+  check(a);
+  return a;
+}
+
+int web_user_id(SqliteDb& db, const std::string& name) {
+  Statement st(db, "SELECT id FROM web_users WHERE name = ?1;");
+  st.bind(1, name);
+  if (!st.step()) fail("no such web user: " + name);
+  return st.column_int(0);
+}
+
+void end_logins(SqliteDb& db, int user_id) {
+  Statement st(db, "DELETE FROM web_tokens WHERE user_id = ?1;");
+  st.bind(1, user_id);
+  st.exec();
+}
+
+void cmd_web_user_add(SqliteDb& db, const std::string& name, int client_id,
+                      bool from_stdin) {
+  if (!conf::is_valid_web_user_name(name))
+    fail("invalid name: " + name + " (1-64 letters, digits, . _ -)");
+  {
+    Statement st(db, "SELECT 1 FROM web_users WHERE name = ?1;");
+    st.bind(1, name);
+    if (st.step()) fail("web user exists: " + name + " (use passwd)");
+  }
+  const std::string hash = conf::hash_password(read_new_password(from_stdin));
+  Statement st(db,
+               "INSERT INTO web_users (name, client_id, password) "
+               "VALUES (?1, ?2, ?3);");
+  st.bind(1, name);
+  st.bind(2, client_id);
+  st.bind(3, hash);
+  st.exec();
+  std::cout << "added web user " << name << " (client " << client_id << ")\n";
+}
+
+void cmd_web_user_passwd(SqliteDb& db, const std::string& name,
+                         bool from_stdin) {
+  const int id = web_user_id(db, name);
+  const std::string hash = conf::hash_password(read_new_password(from_stdin));
+  conf::Transaction txn(db);
+  Statement st(db, "UPDATE web_users SET password = ?1 WHERE id = ?2;");
+  st.bind(1, hash);
+  st.bind(2, id);
+  st.exec();
+  end_logins(db, id);
+  txn.commit();
+  std::cout << "password changed for " << name << " (logged out everywhere)\n";
+}
+
+void cmd_web_user_list(SqliteDb& db) {
+  Statement st(db,
+               "SELECT u.name, u.client_id, u.enabled, "
+               "(SELECT COUNT(*) FROM web_tokens t WHERE t.user_id = u.id "
+               " AND t.expires_at >= strftime('%s','now')) "
+               "FROM web_users u ORDER BY u.name;");
+  while (st.step()) {
+    std::cout << st.column_text(0) << "\tclient " << st.column_int(1) << "\t"
+              << (st.column_int(2) ? "enabled " : "disabled") << "\t"
+              << st.column_int(3) << " login(s)\n";
+  }
+}
+
+void cmd_web_user_set_enabled(SqliteDb& db, const std::string& name,
+                              bool enabled) {
+  const int id = web_user_id(db, name);
+  conf::Transaction txn(db);
+  Statement st(db, "UPDATE web_users SET enabled = ?1 WHERE id = ?2;");
+  st.bind(1, enabled ? 1 : 0);
+  st.bind(2, id);
+  st.exec();
+  if (!enabled) end_logins(db, id);
+  txn.commit();
+  std::cout << (enabled ? "enabled web user " : "disabled web user ") << name
+            << "\n";
+}
+
+void cmd_web_user_remove(SqliteDb& db, const std::string& name) {
+  const int id = web_user_id(db, name);
+  conf::Transaction txn(db);
+  end_logins(db, id);
+  Statement st(db, "DELETE FROM web_users WHERE id = ?1;");
+  st.bind(1, id);
+  st.exec();
+  txn.commit();
+  std::cout << "removed web user " << name << "\n";
+}
+
 void cmd_web_token_list(SqliteDb& db) {
-  Statement st(db, "SELECT token, client_id, expires_at FROM web_tokens "
-                   "ORDER BY expires_at;");
+  Statement st(db,
+               "SELECT t.token, t.client_id, t.expires_at, "
+               "COALESCE(u.name, '(admin)') FROM web_tokens t "
+               "LEFT JOIN web_users u ON u.id = t.user_id "
+               "ORDER BY t.expires_at;");
   while (st.step()) {
     std::cout << st.column_text(0) << "\tclient " << st.column_int(1)
-              << "\texpires " << st.column_int(2) << "\n";
+              << "\texpires " << st.column_int(2) << "\t" << st.column_text(3)
+              << "\n";
   }
 }
 
@@ -494,6 +640,40 @@ int main(int argc, char** argv) {
         cmd_web_token_list(db);
       } else {
         fail("unknown web-token subcommand: " + a[2]);
+      }
+
+    } else if (cmd == "web-user") {
+      require_args(a, 3, "web-user subcommand");
+      bool from_stdin = false;
+      int client_id = -1;
+      std::vector<std::string> pos;  // positional arguments after the subcommand
+      for (std::size_t i = 3; i < a.size(); ++i) {
+        if (a[i] == "--password-stdin") {
+          from_stdin = true;
+        } else if (a[i] == "--client") {
+          if (i + 1 >= a.size()) fail("--client needs a value");
+          client_id = client_id_arg(db, a[++i]);
+        } else {
+          pos.push_back(a[i]);
+        }
+      }
+      if (a[2] == "add") {
+        if (pos.size() != 1) fail("usage: web-user add <name> --client <client>");
+        if (client_id < 0) fail("--client is required");
+        cmd_web_user_add(db, pos[0], client_id, from_stdin);
+      } else if (a[2] == "passwd") {
+        if (pos.size() != 1) fail("usage: web-user passwd <name>");
+        cmd_web_user_passwd(db, pos[0], from_stdin);
+      } else if (a[2] == "list") {
+        cmd_web_user_list(db);
+      } else if (a[2] == "set-enabled") {
+        if (pos.size() != 2) fail("usage: web-user set-enabled <name> <0|1>");
+        cmd_web_user_set_enabled(db, pos[0], parse_bool(pos[1]) != 0);
+      } else if (a[2] == "remove") {
+        if (pos.size() != 1) fail("usage: web-user remove <name>");
+        cmd_web_user_remove(db, pos[0]);
+      } else {
+        fail("unknown web-user subcommand: " + a[2]);
       }
 
     } else {

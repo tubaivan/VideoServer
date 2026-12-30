@@ -962,3 +962,39 @@ So conference-server forwards it:
   libstrophe client in the same room. It checks messages both ways, refused
   and reused tickets, and leaving.
 
+
+## Web users: name + password login on the web page — 2026-12-30
+
+Until now a web token came only from the admin (`web-token issue`, or
+`install.sh web-link`). Now people log in on the page themselves:
+
+- **web_users** (schema 6): name, scrypt hash, client, enabled. The client
+  ties the user to the existing access control (networks, enabled, room
+  ACL); the browser's address must be in the client's networks at login and
+  at each connection.
+- **Hash**: scrypt via OpenSSL `EVP_PBE_scrypt`, N = 2^15, r = 8, p = 1
+  (~32 MiB, tens of ms), 16-byte random salt, stored with its parameters
+  (`scrypt$15$8$1$salt$hash`) so the cost can be raised later. Constant-time
+  compare; an unknown name costs the same scrypt (no timing difference).
+- **Login** = `POST /login` on the web port. It gives a 64-hex token for
+  30 days in `web_tokens` with `user_id`. The page keeps it in
+  `localStorage` and shows only the login while it has none (or the server
+  says `unauthorized`). `POST /logout` deletes it. Disabling, removing or a
+  new password for a user deletes its tokens; a token of a disabled user is
+  refused at once (join in `authorize_token`).
+- **Brute force**: 5 failures per name or 20 per address in 15 minutes lock
+  that name / address for the rest of the window (in memory). At most 4
+  scrypt computations at once (503 otherwise), so a flood cannot exhaust
+  memory or the io threads.
+- **CSRF**: login and logout require `Origin: https://<Host>`. A JSON POST
+  from another site needs a CORS preflight, which the server never answers.
+  The Origin check also covers browsers or tools that skip the preflight.
+- The password goes over the web endpoint's TLS (browser policy, EC allowed).
+  The native clients' mutual TLS is unchanged; they need no password.
+- Not done: no self-service registration or password change in the page
+  (the admin sets passwords); no "forgot password".
+- Tests: `test_password` (hash/verify/malformed), `test_web_login`. The login
+  test covers origin, wrong and unknown names, token to session, logout,
+  disabled user, the client's networks and the lock. A further case covers
+  the migration of a version-5 database.
+

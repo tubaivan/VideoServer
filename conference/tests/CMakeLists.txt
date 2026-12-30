@@ -78,6 +78,16 @@ target_link_libraries(test_chat PRIVATE conference-client-lib)
 target_compile_definitions(test_chat PRIVATE
   CONF_TEST_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
 
+add_executable(test_password test_password.cpp)
+target_link_libraries(test_password PRIVATE conference-common)
+
+add_executable(test_web_login test_web_login.cpp)
+target_link_libraries(test_web_login PRIVATE
+  conference-server-lib
+  conference-client-lib)
+target_compile_definitions(test_web_login PRIVATE
+  CONF_TEST_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/database/schema.sql")
+
 add_executable(test_web_chat test_web_chat.cpp)
 target_link_libraries(test_web_chat PRIVATE
   conference-server-lib
@@ -217,6 +227,9 @@ set_tests_properties(screen_share PROPERTIES TIMEOUT 120)
 add_test(NAME chat COMMAND test_chat)
 set_tests_properties(chat PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # Web client chat forwarded to Prosody's loopback WebSocket; needs prosody.
+add_test(NAME password COMMAND test_password)
+add_test(NAME web_login COMMAND test_web_login)
+set_tests_properties(web_login PROPERTIES TIMEOUT 120)
 add_test(NAME web_chat COMMAND test_web_chat)
 set_tests_properties(web_chat PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 add_test(NAME server_client COMMAND test_server_client)

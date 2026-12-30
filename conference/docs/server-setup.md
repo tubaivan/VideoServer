@@ -57,6 +57,7 @@ conference-client-gui                          # or "Conference" in the menu
 
 ```sh
 scripts/install.sh add-client laptop   # one more certificate + bundle (on the server)
+scripts/install.sh web-user ivan       # web login: name + password (again = new password)
 scripts/install.sh web-link            # browser link with a login token (default: 1 day; --ttl SECONDS)
 scripts/install.sh update              # after git pull: rebuild, install, migrate, restart
 scripts/install.sh server              # again: change addresses/networks (answers are remembered)
@@ -66,12 +67,18 @@ Every question can be answered by an option (`--listen 10.10.0.5`,
 `--networks 10.10.0.0/24`, `--local-client`, `--name Ivan`, `--yes`, ...;
 `scripts/install.sh --help`).
 
-**Web client** (browser: audio + chat, no installation). `web-link` prints
-`https://<server address>:8444/?token=...`; send it to the person. The token
-belongs to a client certificate (default: the one made by `server`; or
-`web-link laptop`), so the browser must connect from that client's networks.
-It logs in until it expires; revoke one with `conference-admin ... web-token
-revoke <token>`. The certificate is the server's self-signed one: the browser
+**Web client** (browser: audio + chat, no installation). People log in on
+`https://<server address>:8444/` with a **web user** (name + password); the
+page shows only the login until then. `server` offers to create one;
+`web-user NAME` adds more (or sets a new password). The browser keeps the
+login for 30 days; "Log out" ends it. A web user belongs to a client
+certificate (default: the one made by `server`; `--client laptop`), so the
+browser must connect from that client's networks. Five wrong passwords lock
+the name for 15 minutes (twenty lock the address).
+
+Without a password: `web-link` prints `https://<server address>:8444/?token=...`
+(valid 1 day, for this visit; revoke with `conference-admin ... web-token
+revoke <token>`). The certificate is the server's self-signed one: the browser
 asks once to accept it. An installation from before the web client gets it
 with `scripts/install.sh server` again (the earlier answers are the defaults);
 `update` alone keeps it off.
@@ -218,6 +225,19 @@ $ADMIN "$DB" client remove <client>
 
 Display names are not stored on the server: each client sets `name = ...` in
 its own `client.conf`.
+
+### Web users (web client login)
+
+```sh
+$ADMIN "$DB" web-user add ivan --client certs/clients/tuba.crt   # asks the password twice
+$ADMIN "$DB" web-user list                    # name, client, enabled, active logins
+$ADMIN "$DB" web-user passwd ivan             # new password; logs ivan out everywhere
+$ADMIN "$DB" web-user set-enabled ivan 0      # block (and log out); 1 = allow again
+$ADMIN "$DB" web-user remove ivan
+```
+
+`--password-stdin` reads the password as one line from stdin instead (scripts).
+Passwords are stored as scrypt hashes (N = 2^15, r = 8, p = 1, 16-byte salt).
 
 ### Rooms
 

@@ -68,18 +68,31 @@ CREATE TABLE IF NOT EXISTS room_members (
   PRIMARY KEY (room_id, client_id)
 );
 
--- Short-lived tokens for the web client (WebSocket). A token authenticates the
+-- Web users: log in on the web page (name + password, scrypt hash) and get a
+-- token. Each belongs to a client (networks, enabled, ACL).
+CREATE TABLE IF NOT EXISTS web_users (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  client_id  INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  password   TEXT NOT NULL,
+  enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
+-- Tokens for the web client (WebSocket). A token authenticates the
 -- connection and maps it to an authorized client (its network/enabled/ACL all
--- follow from the client row). expires_at is a unix-epoch (seconds).
+-- follow from the client row). user_id: issued by a web login (NULL = issued
+-- by the admin, web-token issue). expires_at is a unix-epoch (seconds).
 CREATE TABLE IF NOT EXISTS web_tokens (
   token      TEXT PRIMARY KEY,
   client_id  INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  user_id    INTEGER REFERENCES web_users(id) ON DELETE CASCADE
 );
 
 -- A fresh database is created at the current version. An existing database
 -- already has a schema_version row, so nothing is recorded here and
 -- conference-admin's migrate step upgrades it (common/schema.cpp).
 INSERT INTO schema_version (version)
-  SELECT 5 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+  SELECT 6 WHERE NOT EXISTS (SELECT 1 FROM schema_version);

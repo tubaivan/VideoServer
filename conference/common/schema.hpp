@@ -37,7 +37,9 @@ namespace conf {
 //            participant's own audio back after a delay (level/device test).
 // Version 5: web_tokens: short-lived tokens that authenticate the web client
 //            (WebSocket), mapped to an authorized client for access control.
-inline constexpr int kSchemaVersion = 5;
+// Version 6: web_users (name, scrypt password, client) log in from the web
+//            page and get a token (web_tokens.user_id; revoked with the user).
+inline constexpr int kSchemaVersion = 6;
 
 // Highest applied version, or 0 if schema_version is missing or empty.
 int schema_version(SqliteDb& db);
