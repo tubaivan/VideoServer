@@ -241,8 +241,18 @@ boost::asio::awaitable<void> xmpp_proxy(
         boost::asio::redirect_error(boost::asio::use_awaitable, ec));
   }
   if (ec) {
+    // A declined handshake: say what Prosody answered (status + a little of
+    // the body), that is what tells a wrong path / origin / module apart.
+    std::string answer;
+    if (up_res.result_int() != 0) {
+      answer = "; HTTP " + std::to_string(up_res.result_int());
+      std::string body = up_res.body().substr(0, 200);
+      for (char& c : body)
+        if (c == '\n' || c == '\r') c = ' ';
+      if (!body.empty()) answer += ": " + body;
+    }
     log("web chat " + peer + ": cannot reach the chat server on 127.0.0.1:" +
-        std::to_string(port) + " (" + ec.message() + ")");
+        std::to_string(port) + " (" + ec.message() + answer + ")");
     beast::http::response<beast::http::string_body> res{
         beast::http::status::bad_gateway, req.version()};
     res.set(beast::http::field::content_type, "text/plain");

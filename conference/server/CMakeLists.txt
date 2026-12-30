@@ -23,6 +23,9 @@ target_include_directories(conference-server-lib PUBLIC ${CMAKE_CURRENT_SOURCE_D
 # truth: web/index.html). Generates web_index.hpp in the build dir.
 set(_web_src "${CMAKE_SOURCE_DIR}/web/index.html")
 set(_web_hdr "${CMAKE_CURRENT_BINARY_DIR}/web_index.hpp")
+# Re-run the configure step when the page changes (else a build keeps serving
+# the old page).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_web_src}")
 file(READ "${_web_src}" _web)
 file(WRITE "${_web_hdr}"
      "// Generated from web/index.html by CMake — do not edit.\n"

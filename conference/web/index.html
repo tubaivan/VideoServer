@@ -330,6 +330,7 @@ const chat = {
   joined: "",        // room we are in
   occupants: new Set(),
   retry: null,
+  lastError: "",
 
   connect(cfg, nick) {
     if (this.sock) return;  // already connected or connecting
@@ -340,17 +341,24 @@ const chat = {
     this.state("connecting…");
     const sock = new WebSocket(url, "xmpp");
     this.sock = sock;
-    sock.onopen = () => this.open();
+    let opened = false;
+    sock.onopen = () => { opened = true; this.state("logging in…"); this.open(); };
     sock.onmessage = e => this.frame(e.data);
-    sock.onclose = () => {
+    sock.onclose = e => {
       if (this.sock !== sock) return;
+      // Refused before the WebSocket opened: the server answered 403 (ticket)
+      // or 502 (its chat server is not reachable); the server log says which.
+      const why = opened ? "chat connection closed (code " + e.code + ")"
+                         : "cannot open the chat connection (server log: 'web chat')";
+      if (why !== this.lastError) this.line("sys", "", "chat: " + why + "; retrying");
+      this.lastError = why;
       this.sock = null;
       this.ready = false;
       this.joined = "";
       this.occupants.clear();
       this.drawTo();
       this.enable(false);
-      this.state("disconnected");
+      this.state(opened ? "disconnected, retrying" : "cannot connect, retrying");
       // Still logged in: a new hello brings a new ticket.
       if (ws && ws.readyState === 1 && !this.retry)
         this.retry = setTimeout(() => {
@@ -399,9 +407,12 @@ const chat = {
         break;
       case "success": this.open(); break;  // restart the stream after SASL
       case "failure": this.state("login refused"); break;
+      case "error": this.line("sys", "", "chat: stream error: " +
+                              ((el.firstElementChild && el.firstElementChild.localName) || "?")); break;
       case "iq":
         if (el.getAttribute("id") === "bind1" && el.getAttribute("type") === "result") {
           this.ready = true;
+          this.lastError = "";
           this.state("connected");
           this.raw('<presence xmlns="jabber:client"/>');
           if (this.room) this.join(this.room);
